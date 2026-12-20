@@ -4,44 +4,141 @@ const status = $('status');
 const load = $('load');
 const step = $('step');
 const run = $('run');
+const stop = $('stop');
+const address = $('address');
+const ops = { NOP: 1, MOVI: 2, MOV: 3, ADD: 4, SUB: 5, LOAD: 6, STORE: 7, CMP: 8, JMP: 9, JE: 10, JNE: 11 };
+const registers = { A: 0, B: 1, C: 2, S: 3 };
 let cpu;
 let length = 0;
 let ready = false;
 let running = false;
+let loaded = false;
+let lineAddresses = [];
+const gutter = $('gutter');
+const highlights = $('highlights');
+
+function updateLines() {
+  const current = loaded && cpu ? cpu.pc() >>> 0 : null;
+  const rows = editor.value.split(/\r?\n/);
+  gutter.replaceChildren();
+  highlights.replaceChildren();
+  for (let i = 0; i < rows.length; i++) {
+    const active = lineAddresses[i] !== undefined && lineAddresses[i] === current;
+    const number = document.createElement('div');
+    number.textContent = lineAddresses[i] === undefined ? '' : lineAddresses[i];
+    number.className = active ? 'active' : '';
+    gutter.append(number);
+    const highlight = document.createElement('div');
+    highlight.className = active ? 'active' : '';
+    highlights.append(highlight);
+  }
+  syncScroll();
+}
+
+function syncScroll() {
+  gutter.style.transform = `translateY(${-editor.scrollTop}px)`;
+  highlights.style.transform = `translateY(${-editor.scrollTop}px)`;
+}
+
+function disassemble(word) {
+  if (!cpu.valid_instruction(word)) return 'Invalid instruction';
+  const opcode = word & 0xff;
+  if (opcode === 1) return 'NOP';
+  if (opcode >= 9 && opcode <= 11) return `${['JMP', 'JE', 'JNE'][opcode - 9]} ${word >>> 8}`;
+  const dst = ['A', 'B', 'C', 'S'][(word >>> 8) & 3];
+  const operand = opcode === 2 ? word >>> 10 : ['A', 'B', 'C', 'S'][(word >>> 10) & 3];
+  return `${['', 'NOP', 'MOVI', 'MOV', 'ADD', 'SUB', 'LOAD', 'STORE', 'CMP'][opcode]} ${dst}, ${operand}`;
+}
 
 function render(message) {
-  for (const name of ['a', 'b', 'c']) $(name).textContent = cpu[`register_${name}`]() >>> 0;
+  for (const name of ['s', 'a', 'b', 'c']) $(name).textContent = cpu[`register_${name}`]() >>> 0;
   $('pc').textContent = cpu.pc() >>> 0;
+  const addr = address.value;
+  const n = Number(addr);
+  if (addr !== '' && Number.isInteger(n) && n >= 0 && n < 32768) {
+    const word = cpu.memory_read(n) >>> 0;
+    $('memory').textContent = `Memory[${n}] = ${word} (${disassemble(word)})`;
+  } else {
+    $('memory').textContent = 'Enter a valid word address (0 to 32767).';
+  }
   status.textContent = message;
+  updateLines();
   load.disabled = running;
   step.disabled = run.disabled = !ready || running || (cpu.pc() >>> 0) >= length;
+  stop.disabled = !running;
   editor.disabled = running;
 }
 
-function parse(source) {
-  const instructions = [];
+function parse(source, addresses = []) {
+  const words = [];
+  let cursor = 0;
+  function number(text, max) {
+    if (!/^(?:[0-9]+|0x[0-9a-f]+)$/i.test(text)) throw new Error('expected an unsigned decimal or hexadecimal number');
+    const value = Number(text);
+    if (!Number.isSafeInteger(value) || value > max) throw new Error(`number must be between 0 and ${max}`);
+    return value;
+  }
+  function reg(text) {
+    const name = text?.toUpperCase();
+    if (!Object.hasOwn(registers, name)) throw new Error('expected register S, A, B or C');
+    return registers[name];
+  }
   for (const [index, raw] of source.split(/\r?\n/).entries()) {
     const line = raw.split(';', 1)[0].trim();
     if (!line) continue;
-    if (line.toUpperCase() !== 'NOP') throw new Error(`Line ${index + 1}: unknown instruction "${line}". Only NOP is supported.`);
-    instructions.push(1);
-    if (instructions.length > 32768) throw new Error('Program exceeds memory (32768 words).');
+    try {
+      if (line.startsWith('#')) {
+        const target = number(line.slice(1), 32767);
+        if (target < cursor) throw new Error('address directive cannot move backwards or overlap previous words');
+        cursor = target;
+        continue;
+      }
+      const match = /^([a-z]+)(?:\s+(.*))?$/i.exec(line);
+      if (!match) throw new Error('invalid syntax');
+      const op = match[1].toUpperCase();
+      const args = match[2] === undefined ? [] : match[2].split(',').map(s => s.trim());
+      let word;
+      if (op === 'WORD') {
+        if (args.length !== 1) throw new Error('WORD expects one value');
+        word = number(args[0], 0xffffffff);
+      } else if (op === 'NOP') {
+        if (args.length !== 0) throw new Error('NOP takes no operands');
+        word = cpu.encode(ops.NOP, 0, 0) >>> 0;
+      } else if (['JMP', 'JE', 'JNE'].includes(op)) {
+        if (args.length !== 1) throw new Error(`${op} expects one address`);
+        word = cpu.encode(ops[op], 0, number(args[0], 32767)) >>> 0;
+      } else if (Object.hasOwn(ops, op)) {
+        if (args.length !== 2) throw new Error(`${op} expects two comma-separated operands`);
+        const dst = reg(args[0]);
+        const operand = op === 'MOVI' ? number(args[1], 0x3fffff) : reg(args[1]);
+        word = cpu.encode(ops[op], dst, operand) >>> 0;
+      } else throw new Error(`unknown instruction ${op}`);
+      if (cursor >= 32768) throw new Error('program exceeds memory (32768 words)');
+      while (words.length < cursor) words.push(0);
+      addresses[index] = cursor;
+      words.push(word);
+      cursor++;
+    } catch (error) { throw new Error(`Line ${index + 1}: ${error.message}.`); }
   }
-  return instructions;
+  return words;
 }
 
 function loadProgram() {
   try {
-    const instructions = parse(editor.value);
+    const addresses = [];
+    const words = parse(editor.value, addresses);
+    lineAddresses = addresses;
     cpu.reset();
-    for (const opcode of instructions) {
-      if (!cpu.append(opcode)) throw new Error('Could not load program into memory.');
+    for (const word of words) {
+      if (!cpu.append(word)) throw new Error('Could not load program into memory.');
     }
-    length = instructions.length;
+    length = words.length;
     ready = true;
-    render(length ? `Loaded ${length} instruction(s).` : 'Program is empty.');
+    loaded = true;
+    render(length ? `Loaded ${length} word(s).` : 'Program is empty.');
   } catch (error) {
     ready = false;
+    loaded = false;
     render(error.message);
   }
 }
@@ -49,17 +146,28 @@ function loadProgram() {
 function executeOne() {
   const result = cpu.step();
   if (result === 2) { ready = false; return 'Invalid instruction in memory.'; }
+  if (result === 3) { ready = false; return 'Invalid memory address.'; }
   if (result === 0 || (cpu.pc() >>> 0) >= length) return 'Program finished.';
   return 'Stepped one instruction.';
 }
 
 load.addEventListener('click', loadProgram);
-editor.addEventListener('input', () => { ready = false; render('Program changed. Load it before executing.'); });
+editor.addEventListener('input', () => {
+  ready = false;
+  loaded = false;
+  lineAddresses = [];
+  try { parse(editor.value, lineAddresses); } catch (_) { /* Keep addresses through the last valid line. */ }
+  render('Program changed. Load it before executing.');
+});
+editor.addEventListener('scroll', syncScroll);
+address.addEventListener('input', () => render(status.textContent));
 step.addEventListener('click', () => render(executeOne()));
+stop.addEventListener('click', () => { running = false; render('Stopped.'); });
 run.addEventListener('click', () => {
   running = true;
   render('Running…');
   function batch() {
+    if (!running) return;
     let message = '';
     for (let i = 0; i < 256 && ready && (cpu.pc() >>> 0) < length; i++) message = executeOne();
     if (ready && (cpu.pc() >>> 0) < length) return setTimeout(batch, 0);
@@ -70,7 +178,10 @@ run.addEventListener('click', () => {
 });
 
 try {
-  const response = await fetch('toy_cpu_web.wasm');
+  // Match the module's release version so cached WASM cannot outlive its JS.
+  const wasmUrl = new URL('toy_cpu_web.wasm', import.meta.url);
+  wasmUrl.search = new URL(import.meta.url).search;
+  const response = await fetch(wasmUrl);
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const wasm = await WebAssembly.instantiate(await response.arrayBuffer());
   cpu = wasm.instance.exports;

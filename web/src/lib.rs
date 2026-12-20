@@ -1,8 +1,6 @@
-//! Browser adapter: a tiny program format and execution session around the CPU library.
+//! WebAssembly execution session around the CPU library.
 use std::cell::RefCell;
-use toy_cpu::{Cpu, Instruction, Nop, Word, MEMORY_WORDS};
-
-const NOP: Word = 1;
+use toy_cpu::{Add, Compare, Cpu, EncodedInstruction, Instruction, Jump, JumpCondition, Load, Move, MoveImmediate, Register, Store, Subtract, Word, MEMORY_WORDS};
 
 #[derive(Default)]
 struct Session {
@@ -11,74 +9,137 @@ struct Session {
 }
 
 impl Session {
-    fn append(&mut self, opcode: Word) -> bool {
-        if self.length >= MEMORY_WORDS || opcode != NOP {
-            return false;
-        }
-        self.cpu.memory.write(self.length as Word, opcode).unwrap();
+    fn append(&mut self, word: Word) -> bool {
+        if self.length >= MEMORY_WORDS { return false; }
+        self.cpu.memory.write(self.length as Word, word).unwrap();
         self.length += 1;
         true
     }
 
-    // 0 = program finished, 1 = instruction executed, 2 = invalid memory/opcode.
+    // 0 = finished, 1 = executed, 2 = invalid encoding, 3 = memory error.
     fn step(&mut self) -> u32 {
-        let pc = self.cpu.pc as usize;
-        if pc >= self.length {
-            return 0;
-        }
-        match self.cpu.memory.read(self.cpu.pc) {
-            Ok(NOP) => {
-                self.cpu = Nop.execute(&self.cpu).unwrap();
-                1
-            }
-            _ => 2,
+        if self.cpu.pc as usize >= self.length { return 0; }
+        let Ok(word) = self.cpu.memory.read(self.cpu.pc) else { return 3; };
+        let Ok(instruction) = EncodedInstruction::decode(word) else { return 2; };
+        match instruction.execute(&self.cpu) {
+            Ok(next) => { self.cpu = next; 1 }
+            Err(_) => 3,
         }
     }
 }
 
+fn register(value: u32) -> Option<Register> {
+    match value { 0 => Some(Register::A), 1 => Some(Register::B), 2 => Some(Register::C), 3 => Some(Register::S), _ => None }
+}
+
+// Returns zero for invalid operands or unknown instructions; no valid encoding is zero.
+fn encode_instruction(op: u32, dst: u32, operand: u32) -> Word {
+    let instruction = match op {
+        1 if dst == 0 && operand == 0 => EncodedInstruction::Nop,
+        2 => match register(dst) { Some(dst) => EncodedInstruction::MoveImmediate(MoveImmediate { dst, value: operand }), None => return 0 },
+        3..=8 => {
+            let (Some(dst), Some(src)) = (register(dst), register(operand)) else { return 0; };
+            match op {
+                3 => EncodedInstruction::Move(Move { dst, src }),
+                4 => EncodedInstruction::Add(Add { dst, src }),
+                5 => EncodedInstruction::Subtract(Subtract { dst, src }),
+                6 => EncodedInstruction::Load(Load { dst, src }),
+                7 => EncodedInstruction::Store(Store { dst, src }),
+                8 => EncodedInstruction::Compare(Compare { dst, src }),
+                _ => unreachable!(),
+            }
+        }
+        9..=11 if dst == 0 => EncodedInstruction::Jump(Jump { target: operand, condition: match op { 9 => JumpCondition::Always, 10 => JumpCondition::Equal, 11 => JumpCondition::NotEqual, _ => unreachable!() } }),
+        _ => return 0,
+    };
+    instruction.encode().unwrap_or(0)
+}
+
 thread_local! { static SESSION: RefCell<Session> = RefCell::new(Session::default()); }
 
-#[no_mangle]
+// SAFETY: These export names are unique within this WebAssembly module.
+#[unsafe(no_mangle)]
+pub extern "C" fn encode(op: u32, dst: u32, operand: u32) -> Word { encode_instruction(op, dst, operand) }
+// The inspector uses the same strict decoder as execution before displaying operands.
+#[unsafe(no_mangle)]
+pub extern "C" fn valid_instruction(word: Word) -> u32 { u32::from(EncodedInstruction::decode(word).is_ok()) }
+#[unsafe(no_mangle)]
 pub extern "C" fn reset() { SESSION.with(|s| *s.borrow_mut() = Session::default()); }
-#[no_mangle]
-pub extern "C" fn append(opcode: Word) -> u32 {
-    SESSION.with(|s| u32::from(s.borrow_mut().append(opcode)))
-}
-#[no_mangle]
+#[unsafe(no_mangle)]
+pub extern "C" fn append(word: Word) -> u32 { SESSION.with(|s| u32::from(s.borrow_mut().append(word))) }
+#[unsafe(no_mangle)]
 pub extern "C" fn step() -> u32 { SESSION.with(|s| s.borrow_mut().step()) }
-#[no_mangle]
+#[unsafe(no_mangle)]
+pub extern "C" fn register_s() -> Word { SESSION.with(|s| s.borrow().cpu.s) }
+#[unsafe(no_mangle)]
 pub extern "C" fn register_a() -> Word { SESSION.with(|s| s.borrow().cpu.a) }
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn register_b() -> Word { SESSION.with(|s| s.borrow().cpu.b) }
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn register_c() -> Word { SESSION.with(|s| s.borrow().cpu.c) }
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn pc() -> Word { SESSION.with(|s| s.borrow().cpu.pc) }
+// The UI validates addresses before calling this; invalid addresses read as zero.
+#[unsafe(no_mangle)]
+pub extern "C" fn memory_read(address: Word) -> Word { SESSION.with(|s| s.borrow().cpu.memory.read(address).unwrap_or(0)) }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn program_executes_the_cpu_instruction_and_stops() {
+    fn all_instructions_execute_from_unified_memory() {
         let mut s = Session::default();
-        assert!(s.append(NOP));
-        assert!(s.append(NOP));
-        assert_eq!(s.cpu.memory.read(0), Ok(NOP));
-        assert_eq!(s.step(), 1);
-        assert_eq!(s.cpu.pc, 1);
-        assert_eq!(s.step(), 1);
-        assert_eq!(s.cpu.pc, 2);
+        for (op, dst, arg) in [(2,0,100), (2,1,41), (2,2,1), (4,1,2), (7,0,1), (6,2,0), (3,0,2), (5,0,1), (1,0,0)] {
+            let word = encode_instruction(op, dst, arg);
+            assert_ne!(word, 0);
+            assert!(s.append(word));
+        }
+        for _ in 0..9 { assert_eq!(s.step(), 1); }
+        assert_eq!((s.cpu.a, s.cpu.b, s.cpu.c, s.cpu.pc), (0, 42, 42, 9));
+        assert_eq!(s.cpu.memory.read(100), Ok(42));
         assert_eq!(s.step(), 0);
-        assert_eq!((s.cpu.a, s.cpu.b, s.cpu.c), (0, 0, 0));
     }
     #[test]
-    fn rejects_bad_opcodes_and_overlong_programs() {
+    fn rejects_invalid_encodings_and_operands_and_propagates_memory_errors() {
+        assert_eq!(encode_instruction(0, 0, 0), 0);
+        assert_eq!(encode_instruction(2, 0, 0x40_0000), 0);
+        assert_eq!(encode_instruction(3, 4, 0), 0);
+        assert_eq!(encode_instruction(3, 0, 4), 0);
+        assert_eq!(encode_instruction(9, 0, MEMORY_WORDS as u32), 0);
         let mut s = Session::default();
-        assert!(!s.append(0));
-        for _ in 0..MEMORY_WORDS { assert!(s.append(NOP)); }
-        assert!(!s.append(NOP));
-        s.cpu.memory.write(0, 42).unwrap();
+        assert!(s.append(0));
         assert_eq!(s.step(), 2);
+        s.cpu.memory.write(0, encode_instruction(6, 0, 1)).unwrap();
+        s.cpu.b = MEMORY_WORDS as Word;
+        assert_eq!(s.step(), 3);
         assert_eq!(s.cpu.pc, 0);
+    }
+    #[test]
+    fn inspector_uses_execution_decoder() {
+        for (op, dst, arg) in [(1,0,0), (2,2,0x3fffff), (3,0,1), (4,1,2), (5,2,0), (6,0,2), (7,1,0), (8,3,0), (9,0,32767), (10,0,3), (11,0,0)] {
+            assert_eq!(valid_instruction(encode_instruction(op, dst, arg)), 1);
+        }
+        for word in [0, 0x101, 3 | (1 << 12), 9 | (32768 << 8)] {
+            assert_eq!(valid_instruction(word), 0);
+        }
+    }
+    #[test]
+    fn branch_program_uses_status_register() {
+        let mut s = Session::default();
+        for (op, dst, arg) in [(2,0,7), (2,1,7), (8,0,1), (10,0,5), (2,2,99), (11,0,7), (9,0,8), (2,2,88), (3,2,3)] {
+            assert!(s.append(encode_instruction(op, dst, arg)));
+        }
+        for _ in 0..7 { assert_eq!(s.step(), 1); }
+        assert_eq!((s.cpu.s, s.cpu.c, s.cpu.pc), (1, 1, 9));
+    }
+    #[test]
+    fn modified_instructions_are_decoded_at_execution_time_and_capacity_is_bounded() {
+        let mut s = Session::default();
+        assert!(s.append(encode_instruction(1, 0, 0)));
+        s.cpu.memory.write(0, encode_instruction(2, 1, 123)).unwrap();
+        assert_eq!(s.step(), 1);
+        assert_eq!(s.cpu.b, 123);
+        while s.length < MEMORY_WORDS { assert!(s.append(1)); }
+        assert!(!s.append(1));
     }
 }

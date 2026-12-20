@@ -1,5 +1,8 @@
 use std::sync::Arc;
 
+mod instructions;
+pub use instructions::*;
+
 pub type Word = u32;
 
 pub const CHUNK_COUNT: usize = 32;
@@ -47,6 +50,7 @@ impl Memory {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Cpu {
+    pub s: Word,
     pub a: Word,
     pub b: Word,
     pub c: Word,
@@ -55,7 +59,9 @@ pub struct Cpu {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum InstructionExecutionError {}
+pub enum InstructionExecutionError {
+    MemoryAccess(MemoryAccessError),
+}
 
 pub trait Instruction {
     fn execute(&self, cpu: &Cpu) -> Result<Cpu, InstructionExecutionError>;

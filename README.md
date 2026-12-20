@@ -1,16 +1,47 @@
 # Toy CPU
 
-A minimal Rust library for a CPU with three registers, an instruction pointer, and unified word-addressed memory. `Word` is currently `u32`.
+A minimal Rust library for a CPU with a status register `s`, general-purpose registers `a`, `b`, `c`, an instruction pointer, and unified word-addressed memory. All registers use `Word`, currently `u32`.
 
 Memory contains 32 chunks of 1024 words. Unallocated chunks read as zero and take only an optional pointer each. Cloning a CPU shares allocated chunks using `Arc`; a write copies only the affected shared chunk. Writing zero to an unallocated chunk does not allocate it. Reads and writes outside the memory range return `MemoryAccessError`.
 
-Instructions implement `Instruction` and return a new CPU without modifying the input. The only instruction so far is `Nop`, which advances `pc` by one word with wrapping arithmetic. There is no fetch, decoding, execution loop, halt state, or separate program counter handling yet.
+Instructions implement `Instruction` and return a new CPU without modifying the input. Instructions advance `pc` by one word with wrapping arithmetic except when a jump is taken. There is no built-in fetch/execution loop or halt state. `Nop` retains its existing behavior and encoded value.
+
+## Single-word instruction encoding
+
+The core library provides `EncodedInstruction::encode` and `EncodedInstruction::decode`. Instructions occupy one 32-bit word, with the least significant bit numbered 0:
+
+| Bits | Purpose |
+| --- | --- |
+| 0 to 7 | Opcode |
+| 8 to 9 | Destination register (A = 0, B = 1, C = 2, S = 3) |
+| 10 to 11 | Source register for register instructions |
+| 10 to 31 | Unsigned immediate for `MoveImmediate` |
+| 8 to 31 | Absolute address for jumps (0 to 32767) |
+| 12 to 31 | Reserved, must be zero for register instructions |
+
+| Opcode | Instruction | Effect |
+| --- | --- | --- |
+| 1 | `Nop` | No register or memory changes; all other bits must be zero. |
+| 2 | `MoveImmediate { dst, value }` | Set `dst` to an unsigned 22-bit immediate. |
+| 3 | `Move { dst, src }` | Copy `src` to `dst`. |
+| 4 | `Add { dst, src }` | Set `dst` to `dst + src`, wrapping at the word size. |
+| 5 | `Subtract { dst, src }` | Set `dst` to `dst - src`, wrapping at the word size. |
+| 6 | `Load { dst, src }` | Read memory at the word address in `src` into `dst`. |
+| 7 | `Store { dst, src }` | Write `src` to memory at the word address in `dst`. |
+| 8 | `Compare { dst, src }` | Set S bit 0 if equal, clear it otherwise, preserving other bits. |
+| 9 | `Jump` with `Always` | Jump to the absolute word address. |
+| 10 | `Jump` with `Equal` | Jump if S bit 0 is set, otherwise advance. |
+| 11 | `Jump` with `NotEqual` | Jump if S bit 0 is clear, otherwise advance. |
+
+Encoding rejects immediates above 4,194,303 and jump targets beyond memory; decoding rejects unknown opcodes and nonzero reserved bits. Zero is not an instruction, so fetching from untouched memory produces a decode error. Directly executing `MoveImmediate` as a struct accepts a full `Word`; only its encoded form has the 22-bit limit. The encoding stays 32 bits if `Word` is widened later, with any upper bits rejected. Full-width immediates and a halt instruction are not defined yet.
+
+Operands are read from the input CPU, even when source and destination are the same register. Loads and stores report `InstructionExecutionError::MemoryAccess` for invalid addresses and leave the input CPU unchanged. Program and data share memory, so stores can change instructions. Callers can fetch a word from memory at `pc`, decode it, and execute it through `Instruction`; decode and memory errors are separate from instruction execution errors.
 
 Run `cargo test` to check the implementation.
 
 ## Browser interface
 
-The separate `web` crate depends on the CPU library, not the other way around. It provides a WebAssembly adapter, a minimal word encoding for `NOP`, and an execution session. The HTML and JavaScript provide an editor and controls. This browser-specific format is not an instruction set or decoder in the core library.
+The separate `web` crate depends on the CPU library, not the other way around. Its WebAssembly adapter fetches and decodes instructions from unified memory. The browser provides an assembly editor, execution controls, register and memory inspection, and an instruction reference pane. When adding a CPU instruction, update the web assembler, adapter, reference pane and tests as well.
 
 Build and serve the UI with Rust, Node.js and npm installed:
 
@@ -21,6 +52,43 @@ cp web/target/wasm32-unknown-unknown/release/toy_cpu_web.wasm web/
 npx --yes http-server web -p 8080
 ```
 
-Open http://localhost:8080/ in a browser. Write one `NOP` per line; comments start with `;`. Load resets the CPU and copies the program into unified memory, Step executes one instruction, and Run executes until the end of the loaded program. Editing requires loading again. `NOP` is the only instruction currently available; the UI does not invent register or memory operations.
+Open http://localhost:8080/ in a browser.
+
+### Assembly grammar
+
+Write one statement per line. `;` starts a comment; mnemonics and register names are case insensitive. Operands are comma-separated. The following names are placeholders, not literal text:
+
+| Placeholder | Meaning |
+| --- | --- |
+| `reg` | Register `S`, `A`, `B`, or `C`. A register containing an address is still written as `reg`. |
+| `imm22` | Unsigned immediate from 0 to 4,194,303. |
+| `addr` | Absolute word address from 0 to 32767. |
+| `word32` | Raw unsigned word from 0 to 4,294,967,295. |
+
+Numbers are unsigned decimal or `0x` hexadecimal.
+
+| Mnemonic | Syntax | Effect |
+| --- | --- | --- |
+| `NOP` | `NOP` | Advance PC without changing registers or memory. |
+| `MOVI` | `MOVI reg, imm22` | Set the register to the immediate. |
+| `MOV` | `MOV reg, reg` | Copy the second register to the first. |
+| `ADD` | `ADD reg, reg` | Add the second register to the first, wrapping at 32 bits. |
+| `SUB` | `SUB reg, reg` | Subtract the second register from the first, wrapping at 32 bits. |
+| `LOAD` | `LOAD reg, reg` | Read memory at the address in the second register into the first. |
+| `STORE` | `STORE reg, reg` | Write the second register to memory at the address in the first. |
+| `CMP` | `CMP reg, reg` | Set S bit 0 if the registers are equal, otherwise clear it, preserving other bits. |
+| `JMP` | `JMP addr` | Jump unconditionally. |
+| `JE` | `JE addr` | Jump if S bit 0 is set. |
+| `JNE` | `JNE addr` | Jump if S bit 0 is clear. |
+| Directive `#` | `#addr` | Set the address for subsequent words; no space is allowed after `#`. |
+| Directive `WORD` | `WORD word32` | Place a raw 32-bit word in memory. If executed, it must decode to an instruction. |
+
+`S` is readable and writable like the other registers. Instructions advance PC by one unless a jump is taken.
+
+A directive such as `#1000` sets the address of subsequent words. The initial address is 0. Directives may equal the next free address, but may not move backwards or overlap earlier words, including after another directive. Forward gaps contain zeros, which are not valid instructions if executed. Directives emit no words. The editor gutter shows assembled addresses; the highlighted row shows the loaded program's current PC. Editing clears the highlight until the program is loaded again.
+
+Load resets the CPU and copies the program into unified memory, Step executes one instruction, and Run executes until PC reaches or passes the end of the loaded program or an error occurs. Editing requires loading again. Stores can modify later instructions because memory is shared.
+
+The browser's demo sums 5 through 1 in a loop using `CMP` and `JNE`, then uses `JMP` to skip an unwanted instruction and stores 15 at word address 100. Inspect address 100 after running it.
 
 Run `cargo test --manifest-path web/Cargo.toml` to test the adapter. The generated WebAssembly file is not checked in, so build it before serving the UI.

@@ -4,32 +4,93 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Toy CPU</title>
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=20261220-table-demo">
 </head>
 <body>
   <main>
     <h1>Toy CPU</h1>
-    <p>Write one instruction per line. Only <code>NOP</code> exists for now. Comments start with <code>;</code>.</p>
-    <label for="program">Program</label>
-    <textarea id="program" spellcheck="false" disabled>; NOP advances the instruction pointer by one word
-NOP
-NOP
-NOP</textarea>
-    <div class="buttons">
-      <button id="load" disabled>Load / reset</button>
-      <button id="step" disabled>Step</button>
-      <button id="run" disabled>Run</button>
+    <div class="layout">
+      <section aria-labelledby="editor-heading">
+        <h2 id="editor-heading">Program</h2>
+        <p>One instruction per line. Comments start with <code>;</code>.</p>
+        <label for="program">Assembly</label>
+        <div class="editor-shell">
+          <div class="gutter-clip" aria-hidden="true"><div id="gutter"></div></div>
+          <div class="editor-area">
+            <div class="highlights-clip" aria-hidden="true"><div id="highlights"></div></div>
+            <textarea id="program" spellcheck="false" wrap="off" disabled>; Sum 5 + 4 + 3 + 2 + 1, then store 15 at address 100
+MOVI A, 100   ; 0: result address
+MOVI B, 5     ; 1: countdown
+MOVI C, 0     ; 2: sum
+ADD C, B      ; 3: loop begins
+MOVI S, 1     ; 4: decrement by one
+SUB B, S      ; 5
+MOVI S, 0     ; 6: compare against zero
+CMP B, S      ; 7: set S bit 0 if B is zero
+JNE 3         ; 8: loop while B is not zero
+JMP 11        ; 9: skip the next instruction
+MOVI C, 0     ; 10: skipped
+STORE A, C    ; 11: memory[100] = 15</textarea>
+          </div>
+        </div>
+        <div class="buttons">
+          <button id="load" disabled>Load / reset</button>
+          <button id="step" disabled>Step</button>
+          <button id="run" disabled>Run</button>
+          <button id="stop" disabled>Stop</button>
+        </div>
+        <p id="status" role="status" aria-live="polite">Loading CPU…</p>
+        <h2>CPU state</h2>
+        <dl class="cpu-state">
+          <div><dt>S</dt><dd id="s">0</dd></div>
+          <div><dt>A</dt><dd id="a">0</dd></div>
+          <div><dt>B</dt><dd id="b">0</dd></div>
+          <div><dt>C</dt><dd id="c">0</dd></div>
+          <div><dt>PC</dt><dd id="pc">0</dd></div>
+        </dl>
+        <h3>Inspect memory</h3>
+        <label for="address">Word address (0 to 32767)</label>
+        <input id="address" type="number" min="0" max="32767" value="100">
+        <p id="memory" aria-live="polite">Memory unavailable.</p>
+      </section>
+      <aside aria-labelledby="instructions-heading" tabindex="0">
+        <h2 id="instructions-heading">Instruction reference</h2>
+        <h3>Assembly grammar</h3>
+        <p>One statement per line; <code>;</code> starts a comment. Mnemonics and registers are case insensitive. Operands are comma-separated. These names are placeholders, not literal text:</p>
+        <ul>
+          <li><code>reg</code>: register <code>S</code>, <code>A</code>, <code>B</code>, or <code>C</code>. S is readable and writable like the others.</li>
+          <li><code>imm22</code>: unsigned immediate from 0 to 4,194,303.</li>
+          <li><code>addr</code>: absolute word address from 0 to 32767. A register holding an address is still written as <code>reg</code>.</li>
+          <li><code>word32</code>: raw unsigned word from 0 to 4,294,967,295.</li>
+        </ul>
+        <p>Numbers are unsigned decimal or <code>0x</code> hexadecimal.</p>
+        <div class="table-wrap">
+          <table class="reference">
+            <thead><tr><th scope="col">Mnemonic</th><th scope="col">Syntax</th><th scope="col">Effect</th></tr></thead>
+            <tbody>
+              <tr><th scope="row"><code>NOP</code></th><td><code>NOP</code></td><td>Advance PC without changing registers or memory.</td></tr>
+              <tr><th scope="row"><code>MOVI</code></th><td><code>MOVI reg, imm22</code></td><td>Set the register to the immediate.</td></tr>
+              <tr><th scope="row"><code>MOV</code></th><td><code>MOV reg, reg</code></td><td>Copy the second register to the first.</td></tr>
+              <tr><th scope="row"><code>ADD</code></th><td><code>ADD reg, reg</code></td><td>Add the second register to the first, wrapping at 32 bits.</td></tr>
+              <tr><th scope="row"><code>SUB</code></th><td><code>SUB reg, reg</code></td><td>Subtract the second register from the first, wrapping at 32 bits.</td></tr>
+              <tr><th scope="row"><code>LOAD</code></th><td><code>LOAD reg, reg</code></td><td>Read memory at the address in the second register into the first.</td></tr>
+              <tr><th scope="row"><code>STORE</code></th><td><code>STORE reg, reg</code></td><td>Write the second register to memory at the address in the first.</td></tr>
+              <tr><th scope="row"><code>CMP</code></th><td><code>CMP reg, reg</code></td><td>Set S bit 0 if the registers are equal, otherwise clear it, preserving other bits.</td></tr>
+              <tr><th scope="row"><code>JMP</code></th><td><code>JMP addr</code></td><td>Jump unconditionally.</td></tr>
+              <tr><th scope="row"><code>JE</code></th><td><code>JE addr</code></td><td>Jump if S bit 0 is set.</td></tr>
+              <tr><th scope="row"><code>JNE</code></th><td><code>JNE addr</code></td><td>Jump if S bit 0 is clear.</td></tr>
+              <tr><th scope="row">Directive <code>#</code></th><td><code>#addr</code></td><td>Set the address for subsequent words; no space is allowed after <code>#</code>.</td></tr>
+              <tr><th scope="row">Directive <code>WORD</code></th><td><code>WORD word32</code></td><td>Place a raw 32-bit word in memory. If executed, it must decode to an instruction.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Directives may equal the next free address, but may not move backwards or overlap earlier words. Forward gaps contain zeros; directives emit no words.</p>
+        <p>Instructions advance PC by one unless a jump is taken. Jump targets and directives are absolute word addresses from 0 to 32767. Memory has 32,768 words shared by program and data: a store can overwrite code. Invalid addresses or instruction encodings stop execution without advancing PC. Executing a zero-filled gap is an invalid instruction.</p>
+        <p>The gutter shows assembled word addresses, not source line numbers. The highlighted row is the loaded program's current PC; editing clears it until you load again.</p>
+        <p>Load resets the CPU. Execution stops when PC reaches the end of the loaded words; there is no halt instruction. Editing requires loading again.</p>
+      </aside>
     </div>
-    <p id="status" role="status" aria-live="polite">Loading CPU…</p>
-    <h2>CPU state</h2>
-    <dl>
-      <div><dt>A</dt><dd id="a">0</dd></div>
-      <div><dt>B</dt><dd id="b">0</dd></div>
-      <div><dt>C</dt><dd id="c">0</dd></div>
-      <div><dt>PC</dt><dd id="pc">0</dd></div>
-    </dl>
-    <p>Programs and data share word-addressed memory. Execution stops at the end of the loaded program.</p>
   </main>
-  <script type="module" src="app.js"></script>
+  <script type="module" src="app.js?v=20261220-table-demo"></script>
 </body>
 </html>
