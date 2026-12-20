@@ -1,0 +1,158 @@
+use std::sync::Arc;
+
+pub type Word = u32;
+
+pub const CHUNK_COUNT: usize = 32;
+pub const WORDS_PER_CHUNK: usize = 1024;
+pub const MEMORY_WORDS: usize = CHUNK_COUNT * WORDS_PER_CHUNK;
+
+type Chunk = [Word; WORDS_PER_CHUNK];
+
+/// One unified, word-addressed memory for both program and data.
+/// Clones share chunks until a write needs to copy one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Memory {
+    chunks: [Option<Arc<Chunk>>; CHUNK_COUNT],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryAccessError {
+    pub address: Word,
+}
+
+impl Memory {
+    fn location(address: Word) -> Result<(usize, usize), MemoryAccessError> {
+        let index = usize::try_from(address).map_err(|_| MemoryAccessError { address })?;
+        if index >= MEMORY_WORDS {
+            return Err(MemoryAccessError { address });
+        }
+        Ok((index / WORDS_PER_CHUNK, index % WORDS_PER_CHUNK))
+    }
+
+    pub fn read(&self, address: Word) -> Result<Word, MemoryAccessError> {
+        let (chunk, offset) = Self::location(address)?;
+        Ok(self.chunks[chunk].as_ref().map_or(0, |words| words[offset]))
+    }
+
+    pub fn write(&mut self, address: Word, value: Word) -> Result<(), MemoryAccessError> {
+        let (chunk, offset) = Self::location(address)?;
+        if value == 0 && self.chunks[chunk].is_none() {
+            return Ok(());
+        }
+        let words = self.chunks[chunk].get_or_insert_with(|| Arc::new([0; WORDS_PER_CHUNK]));
+        Arc::make_mut(words)[offset] = value;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Cpu {
+    pub a: Word,
+    pub b: Word,
+    pub c: Word,
+    pub pc: Word,
+    pub memory: Memory,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstructionExecutionError {}
+
+pub trait Instruction {
+    fn execute(&self, cpu: &Cpu) -> Result<Cpu, InstructionExecutionError>;
+}
+
+/// Advance the instruction pointer by one word, wrapping at the word limit.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Nop;
+
+impl Instruction for Nop {
+    fn execute(&self, cpu: &Cpu) -> Result<Cpu, InstructionExecutionError> {
+        let mut next = cpu.clone();
+        next.pc = next.pc.wrapping_add(1);
+        Ok(next)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_is_lazy_and_zero_filled() {
+        let mut memory = Memory::default();
+        assert!(memory.chunks.iter().all(Option::is_none));
+        assert_eq!(memory.read(0), Ok(0));
+        assert_eq!(memory.read((MEMORY_WORDS - 1) as Word), Ok(0));
+        memory.write(12, 0).unwrap();
+        assert!(memory.chunks.iter().all(Option::is_none));
+        memory.write(12, 7).unwrap();
+        assert_eq!(memory.chunks.iter().filter(|c| c.is_some()).count(), 1);
+        assert_eq!(memory.read(12), Ok(7));
+        assert_eq!(memory.read(13), Ok(0));
+    }
+
+    #[test]
+    fn chunk_boundaries_and_out_of_bounds() {
+        let mut memory = Memory::default();
+        for (address, value) in [(1023, 1), (1024, 2), ((MEMORY_WORDS - 1) as Word, 3)] {
+            memory.write(address, value).unwrap();
+            assert_eq!(memory.read(address), Ok(value));
+        }
+        let error = MemoryAccessError {
+            address: MEMORY_WORDS as Word,
+        };
+        assert_eq!(memory.read(error.address), Err(error));
+        assert_eq!(memory.write(error.address, 1), Err(error));
+        assert!(memory.read(Word::MAX).is_err());
+    }
+
+    #[test]
+    fn cloning_and_writing_copies_only_the_changed_chunk() {
+        let mut original = Memory::default();
+        original.write(0, 11).unwrap();
+        original.write(1024, 22).unwrap();
+        let mut copy = original.clone();
+        assert!(Arc::ptr_eq(
+            original.chunks[0].as_ref().unwrap(),
+            copy.chunks[0].as_ref().unwrap()
+        ));
+        assert!(Arc::ptr_eq(
+            original.chunks[1].as_ref().unwrap(),
+            copy.chunks[1].as_ref().unwrap()
+        ));
+        copy.write(0, 33).unwrap();
+        assert_eq!(original.read(0), Ok(11));
+        assert_eq!(copy.read(0), Ok(33));
+        assert!(!Arc::ptr_eq(
+            original.chunks[0].as_ref().unwrap(),
+            copy.chunks[0].as_ref().unwrap()
+        ));
+        assert!(Arc::ptr_eq(
+            original.chunks[1].as_ref().unwrap(),
+            copy.chunks[1].as_ref().unwrap()
+        ));
+    }
+
+    #[test]
+    fn nop_returns_a_new_cpu_and_advances_pc() {
+        let mut cpu = Cpu {
+            a: 1,
+            b: 2,
+            c: 3,
+            pc: 9,
+            ..Cpu::default()
+        };
+        cpu.memory.write(0, 42).unwrap();
+        let next = Nop.execute(&cpu).unwrap();
+        assert_eq!(cpu.pc, 9);
+        assert_eq!(next.pc, 10);
+        assert_eq!((next.a, next.b, next.c), (1, 2, 3));
+        assert_eq!(next.memory.read(0), Ok(42));
+        assert!(Arc::ptr_eq(
+            cpu.memory.chunks[0].as_ref().unwrap(),
+            next.memory.chunks[0].as_ref().unwrap()
+        ));
+        cpu.pc = Word::MAX;
+        assert_eq!(Nop.execute(&cpu).unwrap().pc, 0);
+    }
+}

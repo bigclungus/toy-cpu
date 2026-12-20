@@ -1,0 +1,11 @@
+:root { color-scheme: light dark; font: 16px system-ui, sans-serif; }
+body { margin: 0; }
+main { max-width: 48rem; margin: 2rem auto; padding: 0 1rem; }
+label { display: block; font-weight: 600; margin-bottom: .5rem; }
+textarea { box-sizing: border-box; width: 100%; min-height: 14rem; padding: .75rem; font: 1rem monospace; }
+.buttons { display: flex; gap: .5rem; margin-top: .75rem; }
+button { padding: .5rem .8rem; cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+dl { display: flex; gap: 2rem; flex-wrap: wrap; }
+dt { font-weight: 700; }
+dd { margin: .25rem 0; font: 1.1rem monospace; }

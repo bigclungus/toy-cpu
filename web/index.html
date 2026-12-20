@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Toy CPU</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <h1>Toy CPU</h1>
+    <p>Write one instruction per line. Only <code>NOP</code> exists for now. Comments start with <code>;</code>.</p>
+    <label for="program">Program</label>
+    <textarea id="program" spellcheck="false" disabled>; NOP advances the instruction pointer by one word
+NOP
+NOP
+NOP</textarea>
+    <div class="buttons">
+      <button id="load" disabled>Load / reset</button>
+      <button id="step" disabled>Step</button>
+      <button id="run" disabled>Run</button>
+    </div>
+    <p id="status" role="status" aria-live="polite">Loading CPU…</p>
+    <h2>CPU state</h2>
+    <dl>
+      <div><dt>A</dt><dd id="a">0</dd></div>
+      <div><dt>B</dt><dd id="b">0</dd></div>
+      <div><dt>C</dt><dd id="c">0</dd></div>
+      <div><dt>PC</dt><dd id="pc">0</dd></div>
+    </dl>
+    <p>Programs and data share word-addressed memory. Execution stops at the end of the loaded program.</p>
+  </main>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
