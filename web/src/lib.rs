@@ -1,6 +1,6 @@
 //! WebAssembly execution session around the CPU library.
 use std::cell::RefCell;
-use toy_cpu::{Device, Add, And, Or, Xor, Compare, Cpu, EncodedInstruction, Instruction, InstructionExecutionError, Jump, JumpCondition, Load, Move, MoveImmediate, Register, Store, Subtract, Word, MEMORY_WORDS};
+use toy_cpu::{Device, Add, And, Or, Xor, Compare, Cpu, EncodedInstruction, Instruction, InstructionExecutionError, Jump, JumpCondition, Load, Move, MoveImmediate, Register, Store, Subtract, Push, Pop, Call, Word, MEMORY_WORDS, STACK_BOTTOM};
 
 #[derive(Default)]
 struct Session {
@@ -10,7 +10,7 @@ struct Session {
 
 impl Session {
     fn append(&mut self, word: Word) -> bool {
-        if self.length >= MEMORY_WORDS { return false; }
+        if self.length >= MEMORY_WORDS || (self.cpu.stack_enabled() && self.length >= STACK_BOTTOM as usize) { return false; }
         self.cpu.memory.write(self.length as Word, word).unwrap();
         self.length += 1;
         true
@@ -25,12 +25,17 @@ impl Session {
             Ok(next) => { self.cpu = next; 1 }
             Err(InstructionExecutionError::ArithmeticOverflow(state)) => { self.cpu = *state; 4 }
             Err(InstructionExecutionError::MemoryAccess(_)) => 3,
+            Err(InstructionExecutionError::StackDisabled) => 5,
+            Err(InstructionExecutionError::StackOverflow) => 6,
+            Err(InstructionExecutionError::StackUnderflow) => 7,
+            Err(InstructionExecutionError::InvalidStackPointer(_)) => 8,
+            Err(InstructionExecutionError::InvalidReturnAddress(_)) => 9,
         }
     }
 }
 
 fn register(value: u32) -> Option<Register> {
-    match value { 0 => Some(Register::A), 1 => Some(Register::B), 2 => Some(Register::C), 3 => Some(Register::S), _ => None }
+    match value { 0 => Some(Register::A), 1 => Some(Register::B), 2 => Some(Register::C), 3 => Some(Register::S), 4 => Some(Register::PC), 5 => Some(Register::SP), _ => None }
 }
 
 // Returns zero for invalid operands or unknown instructions; no valid encoding is zero.
@@ -53,6 +58,10 @@ fn encode_instruction(op: u32, dst: u32, operand: u32) -> Word {
                 _ => unreachable!(),
             }
         }
+        18 if operand == 0 => match register(dst) { Some(reg) => EncodedInstruction::Push(Push { reg }), None => return 0 },
+        19 if operand == 0 => match register(dst) { Some(reg) => EncodedInstruction::Pop(Pop { reg }), None => return 0 },
+        20 if dst == 0 => EncodedInstruction::Call(Call { target: operand }),
+        21 if dst == 0 && operand == 0 => EncodedInstruction::Ret,
         9..=11 | 15 if dst == 0 => EncodedInstruction::Jump(Jump { target: operand, condition: match op { 9 => JumpCondition::Always, 10 => JumpCondition::Equal, 11 => JumpCondition::NotEqual, 15 => JumpCondition::Overflow, _ => unreachable!() } }),
         _ => return 0,
     };
@@ -70,6 +79,10 @@ pub extern "C" fn valid_instruction(word: Word) -> u32 { u32::from(EncodedInstru
 #[unsafe(no_mangle)]
 pub extern "C" fn reset() { SESSION.with(|s| *s.borrow_mut() = Session::default()); }
 #[unsafe(no_mangle)]
+pub extern "C" fn enable_stack() -> u32 {
+    SESSION.with(|s| { let mut session = s.borrow_mut(); if session.length > STACK_BOTTOM as usize { return 0; } u32::from(session.cpu.enable_stack()) })
+}
+#[unsafe(no_mangle)]
 pub extern "C" fn append(word: Word) -> u32 { SESSION.with(|s| u32::from(s.borrow_mut().append(word))) }
 #[unsafe(no_mangle)]
 pub extern "C" fn step() -> u32 { SESSION.with(|s| s.borrow_mut().step()) }
@@ -83,6 +96,8 @@ pub extern "C" fn register_b() -> Word { SESSION.with(|s| s.borrow().cpu.b) }
 pub extern "C" fn register_c() -> Word { SESSION.with(|s| s.borrow().cpu.c) }
 #[unsafe(no_mangle)]
 pub extern "C" fn pc() -> Word { SESSION.with(|s| s.borrow().cpu.pc) }
+#[unsafe(no_mangle)]
+pub extern "C" fn register_sp() -> Word { SESSION.with(|s| s.borrow().cpu.sp) }
 // The UI validates addresses before calling this; invalid addresses read as zero.
 #[unsafe(no_mangle)]
 pub extern "C" fn memory_read(address: Word) -> Word { SESSION.with(|s| s.borrow().cpu.memory.read(address).unwrap_or(0)) }
@@ -190,8 +205,8 @@ mod tests {
     fn rejects_invalid_encodings_and_operands_and_propagates_memory_errors() {
         assert_eq!(encode_instruction(0, 0, 0), 0);
         assert_eq!(encode_instruction(2, 0, 0x40_0000), 0);
-        assert_eq!(encode_instruction(3, 4, 0), 0);
-        assert_eq!(encode_instruction(3, 0, 4), 0);
+        assert_eq!(encode_instruction(3, 6, 0), 0);
+        assert_eq!(encode_instruction(3, 0, 6), 0);
         assert_eq!(encode_instruction(9, 0, MEMORY_WORDS as u32), 0);
         let mut s = Session::default();
         assert!(s.append(0));
@@ -218,7 +233,7 @@ mod tests {
         for (op, dst, arg) in [(1,0,0), (2,2,0x3fffff), (3,0,1), (4,1,2), (5,2,0), (6,0,2), (7,1,0), (8,3,0), (9,0,32767), (10,0,3), (11,0,0)] {
             assert_eq!(valid_instruction(encode_instruction(op, dst, arg)), 1);
         }
-        for word in [0, 0x101, 3 | (1 << 12), 9 | (32768 << 8)] {
+        for word in [0, 0x101, 3 | (1 << 14), 9 | (32768 << 8)] {
             assert_eq!(valid_instruction(word), 0);
         }
     }

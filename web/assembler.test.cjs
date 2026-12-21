@@ -49,3 +49,14 @@ test('multiword end of memory and address gutter', () => {
   assert.deepEqual(addresses[1], {start:32766, end:32767});
   assert.throws(() => parse('#32767\n@asm:data "ab"'), /Line 2/);
 });
+
+test('stack placement, collisions and operand forms', () => {
+  const result = assemble('@io:lamp light, 31743\n@asm:stack\nPUSH SP\nPOP PC\nCALL end\nRET\nend: MOVI SP, 32768', encode);
+  assert.equal(result.stackEnabled, true);
+  assert.equal(result.words.length, 5);
+  assert.deepEqual(result.devices, [{kind:'lamp', name:'light', address:31743}]);
+  assert.equal(assemble('nop', encode).stackEnabled, false);
+  for (const source of ['@asm:stack 1', '@asm:stack\n@asm:stack', 'x:\n@asm:stack', '@asm:address 0\n@asm:stack', '@asm:stack\n@io:lamp x, 1', '@io:lamp x, 31744\n@asm:stack', '@asm:stack\n#31744\nnop', '@asm:stack\n#31743\n@asm:data 1,2', '@asm:stack\n#31744\nx:', 'push', 'pop a,b', 'ret a', 'call 32768']) assert.throws(() => assemble(source, encode), /Line/);
+  assert.equal(assemble('@asm:stack\n#31743\nnop', encode).words.length, 31744);
+  assert.equal(assemble('#32767\nnop', encode).words.length, 32768);
+});

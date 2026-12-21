@@ -8,6 +8,8 @@ pub enum Register {
     B = 1,
     C = 2,
     S = 3,
+    PC = 4,
+    SP = 5,
 }
 
 impl Register {
@@ -17,6 +19,8 @@ impl Register {
             Self::B => cpu.b,
             Self::C => cpu.c,
             Self::S => cpu.s,
+            Self::PC => cpu.pc,
+            Self::SP => cpu.sp,
         }
     }
     fn write(self, cpu: &mut Cpu, value: Word) {
@@ -25,6 +29,8 @@ impl Register {
             Self::B => cpu.b = value,
             Self::C => cpu.c = value,
             Self::S => cpu.s = value,
+            Self::PC => cpu.pc = value,
+            Self::SP => cpu.sp = value,
         }
     }
     fn from_bits(bits: Word) -> Result<Self, DecodeError> {
@@ -33,6 +39,8 @@ impl Register {
             1 => Ok(Self::B),
             2 => Ok(Self::C),
             3 => Ok(Self::S),
+            4 => Ok(Self::PC),
+            5 => Ok(Self::SP),
             _ => Err(DecodeError::InvalidRegister),
         }
     }
@@ -90,16 +98,17 @@ macro_rules! checked_arithmetic {
             fn execute(&self, cpu: &Cpu) -> Result<Cpu, InstructionExecutionError> {
                 let value = self.dst.read(cpu).$method(self.src.read(cpu));
                 let mut next = cpu.clone();
-                advance(&mut next);
                 match value {
                     Some(value) => {
                         self.dst.write(&mut next, value);
-                        // S is writable; arithmetic to S sets bit 1 after writing.
+                        // S is writable; successful arithmetic clears its overflow bit.
                         next.s &= !OVERFLOW_FLAG;
+                        advance(&mut next);
                         Ok(next)
                     }
                     None => {
                         next.s |= OVERFLOW_FLAG;
+                        advance(&mut next);
                         Err(InstructionExecutionError::ArithmeticOverflow(Box::new(next)))
                     }
                 }
@@ -180,6 +189,71 @@ impl Instruction for Jump {
     }
 }
 
+fn check_stack(cpu: &Cpu, push: bool) -> Result<(), InstructionExecutionError> {
+    use crate::{STACK_BOTTOM, STACK_TOP};
+    if !cpu.stack_enabled() { return Err(InstructionExecutionError::StackDisabled); }
+    if !(STACK_BOTTOM..=STACK_TOP).contains(&cpu.sp) { return Err(InstructionExecutionError::InvalidStackPointer(cpu.sp)); }
+    if push && cpu.sp == STACK_BOTTOM { return Err(InstructionExecutionError::StackOverflow); }
+    if !push && cpu.sp == STACK_TOP { return Err(InstructionExecutionError::StackUnderflow); }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Push { pub reg: Register }
+impl Instruction for Push {
+    fn execute(&self, cpu: &Cpu) -> Result<Cpu, InstructionExecutionError> {
+        check_stack(cpu, true)?;
+        let value = self.reg.read(cpu);
+        let mut next = cpu.clone();
+        next.sp -= 1;
+        next.memory.write(next.sp, value).map_err(InstructionExecutionError::MemoryAccess)?;
+        advance(&mut next);
+        Ok(next)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pop { pub reg: Register }
+impl Instruction for Pop {
+    fn execute(&self, cpu: &Cpu) -> Result<Cpu, InstructionExecutionError> {
+        check_stack(cpu, false)?;
+        let value = cpu.memory.read(cpu.sp).map_err(InstructionExecutionError::MemoryAccess)?;
+        let mut next = cpu.clone();
+        next.sp += 1;
+        self.reg.write(&mut next, value);
+        advance(&mut next);
+        Ok(next)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Call { pub target: Word }
+impl Instruction for Call {
+    fn execute(&self, cpu: &Cpu) -> Result<Cpu, InstructionExecutionError> {
+        check_stack(cpu, true)?;
+        if self.target >= crate::MEMORY_WORDS as Word { return Err(InstructionExecutionError::MemoryAccess(crate::MemoryAccessError { address: self.target })); }
+        let mut next = cpu.clone();
+        next.sp -= 1;
+        next.memory.write(next.sp, cpu.pc.wrapping_add(1)).map_err(InstructionExecutionError::MemoryAccess)?;
+        next.pc = self.target;
+        Ok(next)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ret;
+impl Instruction for Ret {
+    fn execute(&self, cpu: &Cpu) -> Result<Cpu, InstructionExecutionError> {
+        check_stack(cpu, false)?;
+        let target = cpu.memory.read(cpu.sp).map_err(InstructionExecutionError::MemoryAccess)?;
+        if target >= crate::MEMORY_WORDS as Word { return Err(InstructionExecutionError::InvalidReturnAddress(target)); }
+        let mut next = cpu.clone();
+        next.sp += 1;
+        next.pc = target;
+        Ok(next)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EncodedInstruction {
     Nop,
@@ -194,6 +268,10 @@ pub enum EncodedInstruction {
     Or(Or),
     Xor(Xor),
     Jump(Jump),
+    Push(Push),
+    Pop(Pop),
+    Call(Call),
+    Ret,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecodeError {
@@ -210,7 +288,7 @@ impl EncodedInstruction {
     /// Encode a canonical 32-bit instruction word.
     pub fn encode(self) -> Result<Word, EncodeError> {
         let binary = |opcode: Word, dst: Register, src: Register| {
-            opcode | ((dst as Word) << 8) | ((src as Word) << 10)
+            opcode | (((dst as Word) & 3) << 8) | (((src as Word) & 3) << 10) | (((dst as Word) >> 2) << 12) | (((src as Word) >> 2) << 13)
         };
         Ok(match self {
             Self::Nop => 1,
@@ -218,7 +296,11 @@ impl EncodedInstruction {
                 if i.value > 0x3f_ffff {
                     return Err(EncodeError::ImmediateTooLarge);
                 }
-                2 | ((i.dst as Word) << 8) | (i.value << 10)
+                match i.dst {
+                    Register::PC => 16 | (i.value << 10),
+                    Register::SP => 17 | (i.value << 10),
+                    _ => 2 | ((i.dst as Word) << 8) | (i.value << 10),
+                }
             }
             Self::Move(i) => binary(3, i.dst, i.src),
             Self::Add(i) => binary(4, i.dst, i.src),
@@ -229,6 +311,13 @@ impl EncodedInstruction {
             Self::And(i) => binary(12, i.dst, i.src),
             Self::Or(i) => binary(13, i.dst, i.src),
             Self::Xor(i) => binary(14, i.dst, i.src),
+            Self::Push(i) => 18 | ((i.reg as Word) << 8),
+            Self::Pop(i) => 19 | ((i.reg as Word) << 8),
+            Self::Call(i) => {
+                if i.target >= crate::MEMORY_WORDS as Word { return Err(EncodeError::ImmediateTooLarge); }
+                20 | (i.target << 8)
+            },
+            Self::Ret => 21,
             Self::Jump(i) => {
                 if i.target >= crate::MEMORY_WORDS as Word { return Err(EncodeError::ImmediateTooLarge); }
                 let opcode = match i.condition { JumpCondition::Always => 9, JumpCondition::Equal => 10, JumpCondition::NotEqual => 11, JumpCondition::Overflow => 15 };
@@ -250,6 +339,22 @@ impl EncodedInstruction {
                 Err(DecodeError::ReservedBits)
             };
         }
+        if opcode == 21 { return if word == 21 { Ok(Self::Ret) } else { Err(DecodeError::ReservedBits) }; }
+        if opcode == 20 {
+            let target = word >> 8;
+            if target >= crate::MEMORY_WORDS as Word { return Err(DecodeError::ReservedBits); }
+            return Ok(Self::Call(Call { target }));
+        }
+        if opcode == 18 || opcode == 19 {
+            if word >> 11 != 0 { return Err(DecodeError::ReservedBits); }
+            let reg = Register::from_bits((word >> 8) & 7)?;
+            return Ok(if opcode == 18 { Self::Push(Push { reg }) } else { Self::Pop(Pop { reg }) });
+        }
+        if opcode == 16 || opcode == 17 {
+            if word & 0x300 != 0 { return Err(DecodeError::ReservedBits); }
+            let dst = if opcode == 16 { Register::PC } else { Register::SP };
+            return Ok(Self::MoveImmediate(MoveImmediate { dst, value: word >> 10 }));
+        }
         if (9..=11).contains(&opcode) || opcode == 15 {
             let target = word >> 8;
             if target >= crate::MEMORY_WORDS as Word { return Err(DecodeError::ReservedBits); }
@@ -259,17 +364,17 @@ impl EncodedInstruction {
         if !(2..=8).contains(&opcode) && !(12..=14).contains(&opcode) {
             return Err(DecodeError::UnknownOpcode);
         }
-        if opcode != 2 && word >> 12 != 0 {
+        if opcode != 2 && word >> 14 != 0 {
             return Err(DecodeError::ReservedBits);
         }
-        let dst = Register::from_bits((word >> 8) & 3)?;
+        let dst = Register::from_bits(((word >> 8) & 3) | if opcode == 2 { 0 } else { ((word >> 12) & 1) << 2 })?;
         if opcode == 2 {
             return Ok(Self::MoveImmediate(MoveImmediate {
                 dst,
                 value: word >> 10,
             }));
         }
-        let src = Register::from_bits((word >> 10) & 3)?;
+        let src = Register::from_bits(((word >> 10) & 3) | (((word >> 13) & 1) << 2))?;
         Ok(match opcode {
             3 => Self::Move(Move { dst, src }),
             4 => Self::Add(Add { dst, src }),
@@ -299,6 +404,10 @@ impl Instruction for EncodedInstruction {
             Self::Or(i) => i.execute(cpu),
             Self::Xor(i) => i.execute(cpu),
             Self::Jump(i) => i.execute(cpu),
+            Self::Push(i) => i.execute(cpu),
+            Self::Pop(i) => i.execute(cpu),
+            Self::Call(i) => i.execute(cpu),
+            Self::Ret => Ret.execute(cpu),
         }
     }
 }
@@ -347,7 +456,7 @@ mod tests {
         );
         assert_eq!(EncodedInstruction::decode(9 | (32768 << 8)), Err(DecodeError::ReservedBits));
         assert_eq!(
-            EncodedInstruction::decode(3 | (1 << 12)),
+            EncodedInstruction::decode(3 | (1 << 14)),
             Err(DecodeError::ReservedBits)
         );
         assert_eq!(

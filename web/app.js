@@ -1,4 +1,4 @@
-import { assemble } from './assembler.mjs?v=20261221-io';
+import { assemble } from './assembler.mjs?v=20261221-stack';
 
 const $ = id => document.getElementById(id);
 const editor = $('program');
@@ -51,13 +51,18 @@ function disassemble(word) {
   if (opcode === 1) return 'NOP';
   if (opcode === 15) return `JO ${word >>> 8}`;
   if (opcode >= 9 && opcode <= 11) return `${['JMP', 'JE', 'JNE'][opcode - 9]} ${word >>> 8}`;
-  const dst = ['A', 'B', 'C', 'S'][(word >>> 8) & 3];
-  const operand = opcode === 2 ? word >>> 10 : ['A', 'B', 'C', 'S'][(word >>> 10) & 3];
+  if (opcode === 21) return 'RET';
+  if (opcode === 20) return `CALL ${word >>> 8}`;
+  const names = ['A', 'B', 'C', 'S', 'PC', 'SP'];
+  if (opcode === 18 || opcode === 19) return `${opcode === 18 ? 'PUSH' : 'POP'} ${names[(word >>> 8) & 7]}`;
+  if (opcode === 16 || opcode === 17) return `MOVI ${opcode === 16 ? 'PC' : 'SP'}, ${word >>> 10}`;
+  const dst = names[((word >>> 8) & 3) | (opcode === 2 ? 0 : (((word >>> 12) & 1) << 2))];
+  const operand = opcode === 2 ? word >>> 10 : names[((word >>> 10) & 3) | (((word >>> 13) & 1) << 2)];
   return `${['', 'NOP', 'MOVI', 'MOV', 'ADD', 'SUB', 'LOAD', 'STORE', 'CMP', 'JMP', 'JE', 'JNE', 'AND', 'OR', 'XOR'][opcode]} ${dst}, ${operand}`;
 }
 
 function render(message) {
-  for (const name of ['s', 'a', 'b', 'c']) $(name).textContent = cpu[`register_${name}`]() >>> 0;
+  for (const name of ['s', 'a', 'b', 'c', 'sp']) $(name).textContent = cpu[`register_${name}`]() >>> 0;
   $('pc').textContent = cpu.pc() >>> 0;
   const addr = address.value;
   const n = Number(addr);
@@ -124,6 +129,7 @@ function loadProgram() {
     const { words } = assembled;
     lineAddresses = addresses;
     cpu.reset();
+    if (assembled.stackEnabled && !cpu.enable_stack()) throw new Error('Could not enable stack.');
     for (const word of words) {
       if (!cpu.append(word)) throw new Error('Could not load program into memory.');
     }
@@ -150,6 +156,8 @@ function executeOne() {
   if (result === 2) { ready = false; return 'Invalid instruction in memory.'; }
   if (result === 3) { ready = false; return 'Memory access fault (out of range or invalid device access).'; }
   if (result === 4) { running = false; return 'Arithmetic overflow or underflow. S bit 1 set; step or run to resume.'; }
+  const stackErrors = { 5: 'Stack is not enabled.', 6: 'Stack overflow.', 7: 'Stack underflow.', 8: 'Invalid stack pointer.', 9: 'Invalid return address.' };
+  if (stackErrors[result]) { ready = false; return stackErrors[result]; }
   if (result === 0 || (cpu.pc() >>> 0) >= length) return 'Program finished.';
   return 'Stepped one instruction.';
 }

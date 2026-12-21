@@ -9,6 +9,8 @@ pub type Word = u32;
 pub const CHUNK_COUNT: usize = 32;
 pub const WORDS_PER_CHUNK: usize = 1024;
 pub const MEMORY_WORDS: usize = CHUNK_COUNT * WORDS_PER_CHUNK;
+pub const STACK_BOTTOM: Word = (MEMORY_WORDS - WORDS_PER_CHUNK) as Word;
+pub const STACK_TOP: Word = MEMORY_WORDS as Word;
 
 type Chunk = [Word; WORDS_PER_CHUNK];
 
@@ -18,6 +20,7 @@ type Chunk = [Word; WORDS_PER_CHUNK];
 pub struct Memory {
     chunks: [Option<Arc<Chunk>>; CHUNK_COUNT],
     devices: BTreeMap<Word, Device>,
+    stack_enabled: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,7 +42,7 @@ impl Memory {
 
     /// Map a new zero-initialized device. Loading code must check collisions first.
     pub fn map_device(&mut self, address: Word, device: Device) -> bool {
-        if Self::location(address).is_err() || self.devices.contains_key(&address) { return false; }
+        if Self::location(address).is_err() || self.devices.contains_key(&address) || (self.stack_enabled && address >= STACK_BOTTOM) { return false; }
         self.devices.insert(address, device);
         true
     }
@@ -83,12 +86,30 @@ pub struct Cpu {
     pub b: Word,
     pub c: Word,
     pub pc: Word,
+    pub sp: Word,
     pub memory: Memory,
+}
+
+impl Cpu {
+    /// Enable an empty stack only if no devices occupy its reserved addresses.
+    pub fn enable_stack(&mut self) -> bool {
+        if self.memory.stack_enabled || self.memory.devices.range(STACK_BOTTOM..).next().is_some() { return false; }
+        self.memory.stack_enabled = true;
+        self.sp = STACK_TOP;
+        true
+    }
+
+    pub fn stack_enabled(&self) -> bool { self.memory.stack_enabled }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstructionExecutionError {
     MemoryAccess(MemoryAccessError),
+    StackDisabled,
+    StackOverflow,
+    StackUnderflow,
+    InvalidStackPointer(Word),
+    InvalidReturnAddress(Word),
     /// The operation did not write its destination. The supplied state has the
     /// overflow flag set and PC advanced, allowing a debugger to resume at JO.
     ArithmeticOverflow(Box<Cpu>),

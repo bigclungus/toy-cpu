@@ -1,6 +1,6 @@
 // Preprocess source into positioned statements, resolve aliases, then encode words.
-const ops = { NOP: 1, MOVI: 2, MOV: 3, ADD: 4, SUB: 5, LOAD: 6, STORE: 7, CMP: 8, JMP: 9, JE: 10, JNE: 11, AND: 12, OR: 13, XOR: 14, JO: 15 };
-const registers = { A: 0, B: 1, C: 2, S: 3 };
+const ops = { NOP: 1, MOVI: 2, MOV: 3, ADD: 4, SUB: 5, LOAD: 6, STORE: 7, CMP: 8, JMP: 9, JE: 10, JNE: 11, AND: 12, OR: 13, XOR: 14, JO: 15, PUSH: 18, POP: 19, CALL: 20, RET: 21 };
+const registers = { A: 0, B: 1, C: 2, S: 3, PC: 4, SP: 5 };
 const identifier = /^[a-z_][a-z0-9_]*$/i;
 
 function numeric(text, max) {
@@ -52,7 +52,7 @@ function literal(text, stringAllowed) {
 
 export function assemble(source, encode, addresses = []) {
   const labels = new Map(), statements = [], devices = [], occupied = new Map();
-  let cursor = 0, started = false;
+  let cursor = 0, started = false, stackEnabled = false;
   const atLine = (index, action) => {
     try { return action(); } catch (e) { throw new Error(`Line ${index + 1}: ${e.message}.`); }
   };
@@ -68,7 +68,7 @@ export function assemble(source, encode, addresses = []) {
     const label = /^([a-z_][a-z0-9_]*):/i.exec(line);
     if (label) {
       started = true;
-      if (cursor >= 32768) throw new Error('label is outside memory');
+      if (cursor >= (stackEnabled ? 31744 : 32768)) throw new Error('label is outside available memory');
       define(label[1], cursor, index);
       line = line.slice(label[0].length).trim();
     }
@@ -94,6 +94,13 @@ export function assemble(source, encode, addresses = []) {
         devices.push(device);
         return;
       }
+      if (type === 'asm:stack') {
+        if (started || stackEnabled) throw new Error('@asm:stack must appear once after I/O declarations and before code, labels or other directives');
+        if (args.length) throw new Error('@asm:stack takes no operands');
+        stackEnabled = true;
+        started = true;
+        return;
+      }
       started = true;
       if (type === 'asm:address') {
         if (args.length !== 1) throw new Error('@asm:address expects one numeric address');
@@ -105,7 +112,7 @@ export function assemble(source, encode, addresses = []) {
       if (type !== 'asm:data') throw new Error(`unknown directive @${type}`);
       if (!args.length) throw new Error('@asm:data expects at least one value');
       const values = args.flatMap(arg => literal(arg, true) ?? [arg]);
-      if (cursor + values.length > 32768) throw new Error('program exceeds memory (32768 words)');
+      if (cursor + values.length > (stackEnabled ? 31744 : 32768)) throw new Error('program exceeds available memory or overlaps the stack');
       addresses[index] = { start: cursor, end: cursor + values.length - 1 };
       statements.push({ index, cursor, type: 'data', values });
       for (let i = 0; i < values.length; i++) occupied.set(cursor + i, index);
@@ -115,7 +122,7 @@ export function assemble(source, encode, addresses = []) {
     started = true;
     const match = /^([a-z]+)(?:\s+(.*))?$/i.exec(line);
     if (!match) throw new Error('invalid syntax');
-    if (cursor >= 32768) throw new Error('program exceeds memory (32768 words)');
+    if (cursor >= (stackEnabled ? 31744 : 32768)) throw new Error('program exceeds available memory or overlaps the stack');
     addresses[index] = { start: cursor, end: cursor };
     statements.push({ index, cursor, type: 'instruction', op: match[1].toUpperCase(), args: argumentsOf(match[2] || '') });
     occupied.set(cursor, index);
@@ -137,6 +144,7 @@ export function assemble(source, encode, addresses = []) {
   const mapped = new Set();
   for (const device of devices) atLine(device.index, () => {
     device.address = resolve(device.name, 32767);
+    if (stackEnabled && device.address >= 31744) throw new Error(`device address ${device.address} overlaps the stack`);
     if (mapped.has(device.address)) throw new Error(`duplicate device address ${device.address}`);
     if (occupied.has(device.address)) throw new Error(`device address ${device.address} overlaps code or data on line ${occupied.get(device.address) + 1}`);
     mapped.add(device.address);
@@ -148,7 +156,7 @@ export function assemble(source, encode, addresses = []) {
   };
   const reg = text => {
     const name = text?.toUpperCase();
-    if (!Object.hasOwn(registers, name)) throw new Error('expected register S, A, B or C');
+    if (!Object.hasOwn(registers, name)) throw new Error('expected register S, A, B, C, PC or SP');
     return registers[name];
   };
   // Pass 3: encode the resolved, desugared statements.
@@ -161,9 +169,12 @@ export function assemble(source, encode, addresses = []) {
     }
     const { op, args } = stmt;
     let dst = 0, operand = 0;
-    if (op === 'NOP') {
-      if (args.length !== 0) throw new Error('NOP takes no operands');
-    } else if (['JMP', 'JE', 'JNE', 'JO'].includes(op)) {
+    if (op === 'NOP' || op === 'RET') {
+      if (args.length !== 0) throw new Error(`${op} takes no operands`);
+    } else if (op === 'PUSH' || op === 'POP') {
+      if (args.length !== 1) throw new Error(`${op} expects one register`);
+      dst = reg(args[0]);
+    } else if (['JMP', 'JE', 'JNE', 'JO', 'CALL'].includes(op)) {
       if (args.length !== 1) throw new Error(`${op} expects one address`);
       operand = value(args[0], 32767);
     } else if (Object.hasOwn(ops, op)) {
@@ -175,5 +186,5 @@ export function assemble(source, encode, addresses = []) {
     if (!word) throw new Error(`invalid operands for ${op}`);
     words.push(word);
   });
-  return { words, devices: devices.map(({kind, name, address}) => ({kind, name, address})) };
+  return { words, devices: devices.map(({kind, name, address}) => ({kind, name, address})), stackEnabled };
 }
