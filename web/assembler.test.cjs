@@ -15,6 +15,15 @@ test('binary and hexadecimal literals in all numeric contexts', () => {
   for (const s of ['word 0b102', 'word 0x', 'word 4294967296', 'movi a, 0x400000', '#0x8000', 'jmp 0b1000000000000000']) assert.throws(() => parse(s), /Line 1/);
 });
 
+test('MOVI resolves label addresses as immediates', () => {
+  assert.deepEqual(parse('movi a, data\ndata:'), [2 | (1 << 10)]);
+  assert.deepEqual(parse('start: nop\nmovi b, StArT\nmovi c, end\n#10\nend: nop'), [1, 2 | (1 << 8), 2 | (2 << 8) | (10 << 10), 0, 0, 0, 0, 0, 0, 0, 1]);
+  assert.deepEqual(parse('movi a, 0x3fffff\nmovi b, 0b10'), [(2 | (0x3fffff << 10)) >>> 0, 2 | (1 << 8) | (2 << 10)]);
+  assert.throws(() => parse('movi a, missing'), /Line 1: unknown label missing/i);
+  assert.throws(() => parse('movi a, "data"\ndata:'), /Line 1:/);
+  assert.throws(() => parse('movi a, 0x400000'), /Line 1:/);
+});
+
 test('forward and backward case insensitive labels and directives', () => {
   assert.deepEqual(parse('jmp End\nloop: and a, b\njne LOOP\n#0x8\nend: xor b, c\nje loop'), [9 | 8 << 8, 12 | 1 << 10, 11 | 1 << 8, 0, 0, 0, 0, 0, 14 | 1 << 8 | 2 << 10, 10 | 1 << 8]);
   assert.deepEqual(parse('start:\nor a, b\njmp start'), [13 | 1 << 10, 9]);

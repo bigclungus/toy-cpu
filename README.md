@@ -64,11 +64,11 @@ Write one statement per line. `;` starts a comment; mnemonics and register names
 | Placeholder | Meaning |
 | --- | --- |
 | `reg` | Register `S`, `A`, `B`, or `C`. A register containing an address is still written as `reg`. |
-| `imm22` | Unsigned immediate from 0 to 4,194,303. |
+| `imm22` | Unsigned immediate from 0 to 4,194,303, or a label address. |
 | `addr` | Absolute word address from 0 to 32767, or a label when used as a jump target. |
 | `word32` | Raw unsigned word from 0 to 4,294,967,295. |
 
-Numbers are unsigned decimal, `0x` hexadecimal, or `0b` binary. Prefixes and hexadecimal digits are case insensitive. Labels use letters, digits and underscores, starting with a letter or underscore, and are case insensitive. Define one with `loop:` on its own line or before a statement; it denotes the current address at that point, even before an address directive. Jump targets may use forward or backward labels. Duplicate and unknown labels are errors. Address directives must use numeric literals.
+Numbers are unsigned decimal, `0x` hexadecimal, or `0b` binary. Prefixes and hexadecimal digits are case insensitive. Labels use letters, digits and underscores, starting with a letter or underscore, and are case insensitive. Define one with `loop:` on its own line or before a statement; it denotes the current address at that point, even before an address directive. Jump targets and `MOVI` immediates may use forward or backward labels. Duplicate and unknown labels are errors. Address directives must use numeric literals.
 
 | Mnemonic | Syntax | Effect |
 | --- | --- | --- |

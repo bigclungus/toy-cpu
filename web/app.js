@@ -85,6 +85,13 @@ function parse(source, addresses = []) {
   }
   const lines = source.split(/\r?\n/);
   const labels = new Map();
+  function valueOrLabel(text, max) {
+    if (!/^[a-z_][a-z0-9_]*$/i.test(text)) return number(text, max);
+    const value = labels.get(text.toUpperCase());
+    if (value === undefined) throw new Error(`unknown label ${text}`);
+    if (value > max) throw new Error(`number must be between 0 and ${max}`);
+    return value;
+  }
   // First pass collects absolute addresses, including forward references.
   for (const [index, raw] of lines.entries()) {
     let line = raw.split(';', 1)[0].trim();
@@ -132,13 +139,12 @@ function parse(source, addresses = []) {
         word = cpu.encode(ops.NOP, 0, 0) >>> 0;
       } else if (['JMP', 'JE', 'JNE'].includes(op)) {
         if (args.length !== 1) throw new Error(`${op} expects one address`);
-        const target = /^[a-z_][a-z0-9_]*$/i.test(args[0]) ? labels.get(args[0].toUpperCase()) : number(args[0], 32767);
-        if (target === undefined) throw new Error(`unknown label ${args[0]}`);
+        const target = valueOrLabel(args[0], 32767);
         word = cpu.encode(ops[op], 0, target) >>> 0;
       } else if (Object.hasOwn(ops, op)) {
         if (args.length !== 2) throw new Error(`${op} expects two comma-separated operands`);
         const dst = reg(args[0]);
-        const operand = op === 'MOVI' ? number(args[1], 0x3fffff) : reg(args[1]);
+        const operand = op === 'MOVI' ? valueOrLabel(args[1], 0x3fffff) : reg(args[1]);
         word = cpu.encode(ops[op], dst, operand) >>> 0;
       } else throw new Error(`unknown instruction ${op}`);
       if (cursor >= 32768) throw new Error('program exceeds memory (32768 words)');
