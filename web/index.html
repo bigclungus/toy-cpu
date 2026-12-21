@@ -56,21 +56,9 @@ STORE A, C    ; 11: memory[100] = 15</textarea>
         <input id="address" type="number" min="0" max="32767" value="100">
         <p id="memory" aria-live="polite">Memory unavailable.</p>
       </section>
-      <aside aria-labelledby="instructions-heading" tabindex="0">
-        <h2 id="instructions-heading">Instruction reference</h2>
-        <h3>Assembly grammar</h3>
-        <p>One statement per line: an instruction, directive, or comment. Outside quotes, <code>;</code> starts a comment. Directives start with <code>@</code>, except the <code>#</code> shorthand. Labels mark addresses. Mnemonics and registers are case insensitive. Operands are comma-separated.</p>
-        <ul>
-          <li><code>reg</code>: register <code>S</code>, <code>A</code>, <code>B</code>, or <code>C</code>. S is readable and writable like the others.</li>
-          <li><code>imm22</code>: unsigned immediate from 0 to 4,194,303, an ASCII character, or a label address.</li>
-          <li><code>addr</code>: absolute word address from 0 to 32767, character, or label as a jump target. A register holding an address is still written as <code>reg</code>.</li>
-          <li><code>word32</code>: raw unsigned word from 0 to 4,294,967,295.</li>
-        </ul>
-        <p>Numbers are unsigned decimal, <code>0x</code> hexadecimal, or <code>0b</code> binary. Define a case-insensitive label like <code>loop:</code> before a statement or on its own line. Labels work in jumps, <code>MOVI</code>, data, and device addresses, including forward references. Address-setting directives require numbers.</p>
-        <details>
-          <summary>More about labels and literals</summary>
-          <p>Prefixes and hex digits are case insensitive. Labels match <code>[a-zA-Z_][a-zA-Z0-9_]*</code> and denote the current address, even before an address directive. Duplicate and unknown labels are errors. ASCII character literals like <code>'a'</code> work as immediates and jump targets. In <code>@asm:data</code>, strings like <code>"a, b; c"</code> expand into one word per character. Quotes protect commas and semicolons. There are no escapes or terminators; empty and non-ASCII literals are errors. Strings are not instruction operands.</p>
-        </details>
+      <aside aria-labelledby="reference-heading" tabindex="0">
+        <h2 id="reference-heading">Reference</h2>
+        <h3>Instructions</h3>
         <div class="table-wrap">
           <table class="reference">
             <thead><tr><th scope="col">Mnemonic</th><th scope="col">Syntax</th><th scope="col">Effect</th></tr></thead>
@@ -78,8 +66,8 @@ STORE A, C    ; 11: memory[100] = 15</textarea>
               <tr><th scope="row"><code>NOP</code></th><td><code>NOP</code></td><td>Advance PC without changing registers or memory.</td></tr>
               <tr><th scope="row"><code>MOVI</code></th><td><code>MOVI reg, imm22</code></td><td>Set the register to the immediate.</td></tr>
               <tr><th scope="row"><code>MOV</code></th><td><code>MOV reg, reg</code></td><td>Copy the second register to the first.</td></tr>
-              <tr><th scope="row"><code>ADD</code></th><td><code>ADD reg, reg</code></td><td>Checked unsigned addition; fault on overflow.</td></tr>
-              <tr><th scope="row"><code>SUB</code></th><td><code>SUB reg, reg</code></td><td>Checked unsigned subtraction; fault on underflow.</td></tr>
+              <tr><th scope="row"><code>ADD</code></th><td><code>ADD reg, reg</code></td><td>Checked unsigned addition into the first register; fault on overflow.</td></tr>
+              <tr><th scope="row"><code>SUB</code></th><td><code>SUB reg, reg</code></td><td>Subtract the second register from the first; fault on unsigned underflow.</td></tr>
               <tr><th scope="row"><code>AND</code></th><td><code>AND reg, reg</code></td><td>Bitwise AND into the first register.</td></tr>
               <tr><th scope="row"><code>OR</code></th><td><code>OR reg, reg</code></td><td>Bitwise OR into the first register.</td></tr>
               <tr><th scope="row"><code>XOR</code></th><td><code>XOR reg, reg</code></td><td>Bitwise XOR into the first register.</td></tr>
@@ -90,25 +78,42 @@ STORE A, C    ; 11: memory[100] = 15</textarea>
               <tr><th scope="row"><code>JE</code></th><td><code>JE addr</code></td><td>Jump if S bit 0 is set.</td></tr>
               <tr><th scope="row"><code>JNE</code></th><td><code>JNE addr</code></td><td>Jump if S bit 0 is clear.</td></tr>
               <tr><th scope="row"><code>JO</code></th><td><code>JO addr</code></td><td>Jump if S bit 1 (overflow/underflow) is set.</td></tr>
-              <tr><th scope="row">Directive <code>@asm:address</code></th><td><code>@asm:address number</code> or <code>#number</code></td><td>Set subsequent address, numeric only. No space after <code>#</code>.</td></tr>
-              <tr><th scope="row">Directive <code>@asm:data</code></th><td><code>@asm:data value, ...</code></td><td>Place numbers, labels, ASCII characters or strings in sequential words.</td></tr>
-              <tr><th scope="row">Directives <code>@io:lamp</code>, <code>@io:switch</code></th><td><code>@io:lamp name, addr</code></td><td>Declare a device before code, labels and assembler directives. Switch uses the same arguments.</td></tr>
             </tbody>
           </table>
         </div>
-        <p>Address directives cannot move backwards or overlap words. Gaps contain zeros; address directives emit no words, while <code>@asm:data</code> emits one per value or character. <code>WORD</code> is no longer supported.</p>
-        <p>Devices occupy one address each. A switch reads 0 or 1; a lamp turns off on a zero write and on for any nonzero write. Reading a lamp or writing a switch faults without advancing PC. Both reset to 0 on load. Device names are labels. Duplicate addresses and explicit code or data at a device address are errors.</p>
-        <p>ADD overflow or SUB underflow stops execution, sets S bit 1, and advances PC without changing the destination. Step or Run resumes, so a following <code>JO</code> can branch. Invalid memory accesses stop without advancing PC.</p>
-        <details>
-          <summary>More about execution and the editor</summary>
-          <p>Instructions advance PC by one unless a jump is taken. Successful ADD/SUB clear S bit 1, including when S is the destination. Other instructions leave it alone unless they explicitly write S. Memory has 32,768 words shared by program and data: a store can overwrite code. Invalid instruction encodings stop execution without advancing PC. Executing a zero-filled gap is an invalid instruction.</p>
-          <p>The gutter shows assembled word addresses or ranges, not source line numbers. A multiword data line highlights whenever PC is within its range; editing clears highlighting until you load again.</p>
-          <p>Load resets the CPU. Execution stops when PC reaches the end of the loaded words; there is no halt instruction. Editing requires loading again.</p>
-        </details>
-        <details>
-          <summary>More about device addresses</summary>
-          <p>Device addresses are numbers or label aliases, including forward references, but never use <code>#</code>. Device aliases may reference other aliases; cycles are errors. Zero-filled gaps are not explicit code or data. Instruction fetches obey device read rules. The inspector shows device state without reading it through the CPU.</p>
-        </details>
+        <h3>Directives</h3>
+        <div class="table-wrap">
+          <table class="reference">
+            <thead><tr><th scope="col">Directive</th><th scope="col">Syntax</th><th scope="col">Effect</th></tr></thead>
+            <tbody>
+              <tr><th scope="row"><code>@asm:address</code></th><td><code>@asm:address number</code> or <code>#number</code></td><td>Set the address for subsequent words, initially 0. Numeric only, 0 to 32767; no space after <code>#</code>. Cannot move backwards or overlap earlier words. Gaps are zero-filled. Emits no words.</td></tr>
+              <tr><th scope="row"><code>@asm:data</code></th><td><code>@asm:data value, ...</code></td><td>Emit one or more sequential words from numbers, labels, ASCII characters or strings. A string emits one word per character, without a terminator. <code>WORD</code> is not supported.</td></tr>
+              <tr><th scope="row"><code>@io:lamp</code></th><td><code>@io:lamp name, device_addr</code></td><td>Declare a named write-only lamp. Writing 0 turns it off; any other value turns it on. Reading it faults without advancing PC.</td></tr>
+              <tr><th scope="row"><code>@io:switch</code></th><td><code>@io:switch name, device_addr</code></td><td>Declare a named read-only switch. It reads 0 or 1 and can be toggled in the UI. Writing it faults without advancing PC.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <h3>Term definitions</h3>
+        <div class="table-wrap">
+          <table class="reference">
+            <thead><tr><th scope="col">Term</th><th scope="col">Meaning</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Statement</th><td>One instruction, directive, or comment per line. Outside quotes, <code>;</code> starts a comment. Directives start with <code>@</code>, except the <code>#</code> address shorthand. Operands are comma-separated; mnemonics and register names are case insensitive.</td></tr>
+              <tr><th scope="row"><code>reg</code></th><td>Register <code>S</code>, <code>A</code>, <code>B</code>, or <code>C</code>, including a register holding an address. All are readable and writable.</td></tr>
+              <tr><th scope="row"><code>number</code></th><td>Unsigned decimal, <code>0x</code> hexadecimal, or <code>0b</code> binary. Prefixes and hex digits are case insensitive.</td></tr>
+              <tr><th scope="row"><code>imm22</code></th><td>Number from 0 to 4,194,303, an ASCII character literal, or a label address.</td></tr>
+              <tr><th scope="row"><code>addr</code></th><td>Jump target: number from 0 to 32767, ASCII character literal, or label address.</td></tr>
+              <tr><th scope="row"><code>word32</code></th><td>Raw unsigned word from 0 to 4,294,967,295.</td></tr>
+              <tr><th scope="row"><code>value</code></th><td>A <code>word32</code> number, label address, ASCII character literal, or string for <code>@asm:data</code>.</td></tr>
+              <tr><th scope="row">Label / <code>name</code></th><td>Case-insensitive identifier matching <code>[a-zA-Z_][a-zA-Z0-9_]*</code>. Define <code>loop:</code> on its own or before a statement; it marks the current address, even before an address directive. Device names share this namespace. Jumps, <code>MOVI</code>, data and device addresses accept forward or backward labels. Duplicate or unknown labels are errors.</td></tr>
+              <tr><th scope="row">Literals</th><td>Character literals like <code>'a'</code> contain exactly one ASCII character; strings like <code>"a, b; c"</code> are allowed only in <code>@asm:data</code>. Quotes protect commas and semicolons. No escapes; empty and non-ASCII literals are errors.</td></tr>
+              <tr><th scope="row"><code>device_addr</code></th><td>Number from 0 to 32767 or label alias, not <code>#number</code> or a character literal. Device declarations must precede code, labels and assembler directives. Cycles, duplicate device addresses, and explicit code or data at a device address are errors; zero-filled gaps are allowed. Each device occupies one word and resets to 0 on Load / reset. Instruction fetches obey device read rules.</td></tr>
+              <tr><th scope="row">Memory / PC</th><td>32,768 32-bit word addresses shared by program and data; stores can overwrite code. Instructions advance PC by one unless a jump is taken. Invalid memory access or instruction encoding stops without advancing PC. Zero is not a valid instruction.</td></tr>
+              <tr><th scope="row">Load / Step / Run</th><td>Load resets the CPU and loads the program; editing requires loading again. Step executes one instruction. Run stops on an error or when PC reaches or passes the end of the loaded program. There is no halt instruction.</td></tr>
+              <tr><th scope="row">Arithmetic fault / S bit 1</th><td>ADD overflow or SUB underflow stops execution, sets S bit 1, leaves the destination otherwise unchanged, and advances PC. If S is the destination, its flag bit still changes. Step or Run resumes at the next instruction. Successful ADD/SUB clear bit 1, including when S is the destination; other instructions preserve it unless they write S.</td></tr>
+            </tbody>
+          </table>
+        </div>
       </aside>
     </div>
   </main>
