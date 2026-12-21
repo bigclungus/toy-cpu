@@ -1,6 +1,6 @@
 //! WebAssembly execution session around the CPU library.
 use std::cell::RefCell;
-use toy_cpu::{Add, Compare, Cpu, EncodedInstruction, Instruction, Jump, JumpCondition, Load, Move, MoveImmediate, Register, Store, Subtract, Word, MEMORY_WORDS};
+use toy_cpu::{Add, And, Or, Xor, Compare, Cpu, EncodedInstruction, Instruction, Jump, JumpCondition, Load, Move, MoveImmediate, Register, Store, Subtract, Word, MEMORY_WORDS};
 
 #[derive(Default)]
 struct Session {
@@ -37,7 +37,7 @@ fn encode_instruction(op: u32, dst: u32, operand: u32) -> Word {
     let instruction = match op {
         1 if dst == 0 && operand == 0 => EncodedInstruction::Nop,
         2 => match register(dst) { Some(dst) => EncodedInstruction::MoveImmediate(MoveImmediate { dst, value: operand }), None => return 0 },
-        3..=8 => {
+        3..=8 | 12..=14 => {
             let (Some(dst), Some(src)) = (register(dst), register(operand)) else { return 0; };
             match op {
                 3 => EncodedInstruction::Move(Move { dst, src }),
@@ -46,6 +46,9 @@ fn encode_instruction(op: u32, dst: u32, operand: u32) -> Word {
                 6 => EncodedInstruction::Load(Load { dst, src }),
                 7 => EncodedInstruction::Store(Store { dst, src }),
                 8 => EncodedInstruction::Compare(Compare { dst, src }),
+                12 => EncodedInstruction::And(And { dst, src }),
+                13 => EncodedInstruction::Or(Or { dst, src }),
+                14 => EncodedInstruction::Xor(Xor { dst, src }),
                 _ => unreachable!(),
             }
         }
@@ -113,6 +116,18 @@ mod tests {
         s.cpu.b = MEMORY_WORDS as Word;
         assert_eq!(s.step(), 3);
         assert_eq!(s.cpu.pc, 0);
+    }
+    #[test]
+    fn bitwise_instructions_encode_and_execute() {
+        let mut s = Session::default();
+        for (op, dst, arg) in [(2,0,10), (2,1,12), (12,0,1), (13,0,1), (14,0,1)] {
+            let word = encode_instruction(op, dst, arg);
+            assert_ne!(word, 0);
+            assert_eq!(valid_instruction(word), 1);
+            assert!(s.append(word));
+        }
+        for _ in 0..5 { assert_eq!(s.step(), 1); }
+        assert_eq!((s.cpu.a, s.cpu.b, s.cpu.pc), (0, 12, 5));
     }
     #[test]
     fn inspector_uses_execution_decoder() {

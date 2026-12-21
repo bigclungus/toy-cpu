@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Toy CPU</title>
-  <link rel="stylesheet" href="style.css?v=20261220-table-demo">
+  <link rel="stylesheet" href="style.css?v=20261221-bitwise-labels">
 </head>
 <body>
   <main>
@@ -60,10 +60,10 @@ STORE A, C    ; 11: memory[100] = 15</textarea>
         <ul>
           <li><code>reg</code>: register <code>S</code>, <code>A</code>, <code>B</code>, or <code>C</code>. S is readable and writable like the others.</li>
           <li><code>imm22</code>: unsigned immediate from 0 to 4,194,303.</li>
-          <li><code>addr</code>: absolute word address from 0 to 32767. A register holding an address is still written as <code>reg</code>.</li>
+          <li><code>addr</code>: absolute word address from 0 to 32767, or a label as a jump target. A register holding an address is still written as <code>reg</code>.</li>
           <li><code>word32</code>: raw unsigned word from 0 to 4,294,967,295.</li>
         </ul>
-        <p>Numbers are unsigned decimal or <code>0x</code> hexadecimal.</p>
+        <p>Numbers are unsigned decimal, <code>0x</code> hexadecimal, or <code>0b</code> binary. Prefixes and hex digits are case insensitive. Define a case-insensitive label like <code>loop:</code> on its own line or before a statement, then use it as a jump target, including forward references. Labels start with a letter or underscore and contain letters, digits or underscores. Labels denote the current address, even before an address directive. Duplicate and unknown labels are errors; directives require numeric addresses.</p>
         <div class="table-wrap">
           <table class="reference">
             <thead><tr><th scope="col">Mnemonic</th><th scope="col">Syntax</th><th scope="col">Effect</th></tr></thead>
@@ -73,6 +73,9 @@ STORE A, C    ; 11: memory[100] = 15</textarea>
               <tr><th scope="row"><code>MOV</code></th><td><code>MOV reg, reg</code></td><td>Copy the second register to the first.</td></tr>
               <tr><th scope="row"><code>ADD</code></th><td><code>ADD reg, reg</code></td><td>Add the second register to the first, wrapping at 32 bits.</td></tr>
               <tr><th scope="row"><code>SUB</code></th><td><code>SUB reg, reg</code></td><td>Subtract the second register from the first, wrapping at 32 bits.</td></tr>
+              <tr><th scope="row"><code>AND</code></th><td><code>AND reg, reg</code></td><td>Bitwise AND into the first register.</td></tr>
+              <tr><th scope="row"><code>OR</code></th><td><code>OR reg, reg</code></td><td>Bitwise OR into the first register.</td></tr>
+              <tr><th scope="row"><code>XOR</code></th><td><code>XOR reg, reg</code></td><td>Bitwise XOR into the first register.</td></tr>
               <tr><th scope="row"><code>LOAD</code></th><td><code>LOAD reg, reg</code></td><td>Read memory at the address in the second register into the first.</td></tr>
               <tr><th scope="row"><code>STORE</code></th><td><code>STORE reg, reg</code></td><td>Write the second register to memory at the address in the first.</td></tr>
               <tr><th scope="row"><code>CMP</code></th><td><code>CMP reg, reg</code></td><td>Set S bit 0 if the registers are equal, otherwise clear it, preserving other bits.</td></tr>
@@ -91,6 +94,6 @@ STORE A, C    ; 11: memory[100] = 15</textarea>
       </aside>
     </div>
   </main>
-  <script type="module" src="app.js?v=20261220-table-demo"></script>
+  <script type="module" src="app.js?v=20261221-bitwise-labels"></script>
 </body>
 </html>

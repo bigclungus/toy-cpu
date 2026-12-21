@@ -77,6 +77,9 @@ macro_rules! binary_instruction {
 binary_instruction!(Move, |_: Word, src: Word| src);
 binary_instruction!(Add, |dst: Word, src: Word| dst.wrapping_add(src));
 binary_instruction!(Subtract, |dst: Word, src: Word| dst.wrapping_sub(src));
+binary_instruction!(And, |dst: Word, src: Word| dst & src);
+binary_instruction!(Or, |dst: Word, src: Word| dst | src);
+binary_instruction!(Xor, |dst: Word, src: Word| dst ^ src);
 
 /// Load a word from the address held in `src` into `dst`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,6 +159,9 @@ pub enum EncodedInstruction {
     Load(Load),
     Store(Store),
     Compare(Compare),
+    And(And),
+    Or(Or),
+    Xor(Xor),
     Jump(Jump),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -189,6 +195,9 @@ impl EncodedInstruction {
             Self::Load(i) => binary(6, i.dst, i.src),
             Self::Store(i) => binary(7, i.dst, i.src),
             Self::Compare(i) => binary(8, i.dst, i.src),
+            Self::And(i) => binary(12, i.dst, i.src),
+            Self::Or(i) => binary(13, i.dst, i.src),
+            Self::Xor(i) => binary(14, i.dst, i.src),
             Self::Jump(i) => {
                 if i.target >= crate::MEMORY_WORDS as Word { return Err(EncodeError::ImmediateTooLarge); }
                 let opcode = match i.condition { JumpCondition::Always => 9, JumpCondition::Equal => 10, JumpCondition::NotEqual => 11 };
@@ -216,7 +225,7 @@ impl EncodedInstruction {
             let condition = match opcode { 9 => JumpCondition::Always, 10 => JumpCondition::Equal, 11 => JumpCondition::NotEqual, _ => unreachable!() };
             return Ok(Self::Jump(Jump { target, condition }));
         }
-        if !(2..=8).contains(&opcode) {
+        if !(2..=8).contains(&opcode) && !(12..=14).contains(&opcode) {
             return Err(DecodeError::UnknownOpcode);
         }
         if opcode != 2 && word >> 12 != 0 {
@@ -237,6 +246,9 @@ impl EncodedInstruction {
             6 => Self::Load(Load { dst, src }),
             7 => Self::Store(Store { dst, src }),
             8 => Self::Compare(Compare { dst, src }),
+            12 => Self::And(And { dst, src }),
+            13 => Self::Or(Or { dst, src }),
+            14 => Self::Xor(Xor { dst, src }),
             _ => unreachable!(),
         })
     }
@@ -252,6 +264,9 @@ impl Instruction for EncodedInstruction {
             Self::Load(i) => i.execute(cpu),
             Self::Store(i) => i.execute(cpu),
             Self::Compare(i) => i.execute(cpu),
+            Self::And(i) => i.execute(cpu),
+            Self::Or(i) => i.execute(cpu),
+            Self::Xor(i) => i.execute(cpu),
             Self::Jump(i) => i.execute(cpu),
         }
     }
@@ -276,6 +291,9 @@ mod tests {
             EncodedInstruction::Load(Load { dst: A, src: A }),
             EncodedInstruction::Store(Store { dst: B, src: B }),
             EncodedInstruction::Compare(Compare { dst: S, src: A }),
+            EncodedInstruction::And(And { dst: A, src: B }),
+            EncodedInstruction::Or(Or { dst: B, src: C }),
+            EncodedInstruction::Xor(Xor { dst: C, src: S }),
             EncodedInstruction::Jump(Jump { target: 32767, condition: JumpCondition::Always }),
             EncodedInstruction::Jump(Jump { target: 5, condition: JumpCondition::Equal }),
             EncodedInstruction::Jump(Jump { target: 0, condition: JumpCondition::NotEqual }),
@@ -308,6 +326,14 @@ mod tests {
             .encode(),
             Err(EncodeError::ImmediateTooLarge)
         );
+    }
+    #[test]
+    fn bitwise_ops_use_input_registers_and_advance() {
+        use Register::*;
+        let cpu = Cpu { a: 0b1010, b: 0b1100, s: 0x80, pc: 9, ..Cpu::default() };
+        assert_eq!((And { dst: A, src: B }.execute(&cpu).unwrap().a, Or { dst: A, src: B }.execute(&cpu).unwrap().a, Xor { dst: A, src: B }.execute(&cpu).unwrap().a), (8, 14, 6));
+        let result = Xor { dst: S, src: S }.execute(&cpu).unwrap();
+        assert_eq!((result.s, result.pc, cpu.s), (0, 10, 0x80));
     }
     #[test]
     fn comparison_and_jumps_preserve_other_flags_and_input() {

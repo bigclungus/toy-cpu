@@ -32,6 +32,9 @@ The core library provides `EncodedInstruction::encode` and `EncodedInstruction::
 | 9 | `Jump` with `Always` | Jump to the absolute word address. |
 | 10 | `Jump` with `Equal` | Jump if S bit 0 is set, otherwise advance. |
 | 11 | `Jump` with `NotEqual` | Jump if S bit 0 is clear, otherwise advance. |
+| 12 | `And { dst, src }` | Bitwise AND into `dst`. |
+| 13 | `Or { dst, src }` | Bitwise OR into `dst`. |
+| 14 | `Xor { dst, src }` | Bitwise XOR into `dst`. |
 
 Encoding rejects immediates above 4,194,303 and jump targets beyond memory; decoding rejects unknown opcodes and nonzero reserved bits. Zero is not an instruction, so fetching from untouched memory produces a decode error. Directly executing `MoveImmediate` as a struct accepts a full `Word`; only its encoded form has the 22-bit limit. The encoding stays 32 bits if `Word` is widened later, with any upper bits rejected. Full-width immediates and a halt instruction are not defined yet.
 
@@ -62,10 +65,10 @@ Write one statement per line. `;` starts a comment; mnemonics and register names
 | --- | --- |
 | `reg` | Register `S`, `A`, `B`, or `C`. A register containing an address is still written as `reg`. |
 | `imm22` | Unsigned immediate from 0 to 4,194,303. |
-| `addr` | Absolute word address from 0 to 32767. |
+| `addr` | Absolute word address from 0 to 32767, or a label when used as a jump target. |
 | `word32` | Raw unsigned word from 0 to 4,294,967,295. |
 
-Numbers are unsigned decimal or `0x` hexadecimal.
+Numbers are unsigned decimal, `0x` hexadecimal, or `0b` binary. Prefixes and hexadecimal digits are case insensitive. Labels use letters, digits and underscores, starting with a letter or underscore, and are case insensitive. Define one with `loop:` on its own line or before a statement; it denotes the current address at that point, even before an address directive. Jump targets may use forward or backward labels. Duplicate and unknown labels are errors. Address directives must use numeric literals.
 
 | Mnemonic | Syntax | Effect |
 | --- | --- | --- |
@@ -74,6 +77,9 @@ Numbers are unsigned decimal or `0x` hexadecimal.
 | `MOV` | `MOV reg, reg` | Copy the second register to the first. |
 | `ADD` | `ADD reg, reg` | Add the second register to the first, wrapping at 32 bits. |
 | `SUB` | `SUB reg, reg` | Subtract the second register from the first, wrapping at 32 bits. |
+| `AND` | `AND reg, reg` | Bitwise AND the registers, storing the result in the first. |
+| `OR` | `OR reg, reg` | Bitwise OR the registers, storing the result in the first. |
+| `XOR` | `XOR reg, reg` | Bitwise XOR the registers, storing the result in the first. |
 | `LOAD` | `LOAD reg, reg` | Read memory at the address in the second register into the first. |
 | `STORE` | `STORE reg, reg` | Write the second register to memory at the address in the first. |
 | `CMP` | `CMP reg, reg` | Set S bit 0 if the registers are equal, otherwise clear it, preserving other bits. |

@@ -6,7 +6,7 @@ const step = $('step');
 const run = $('run');
 const stop = $('stop');
 const address = $('address');
-const ops = { NOP: 1, MOVI: 2, MOV: 3, ADD: 4, SUB: 5, LOAD: 6, STORE: 7, CMP: 8, JMP: 9, JE: 10, JNE: 11 };
+const ops = { NOP: 1, MOVI: 2, MOV: 3, ADD: 4, SUB: 5, LOAD: 6, STORE: 7, CMP: 8, JMP: 9, JE: 10, JNE: 11, AND: 12, OR: 13, XOR: 14 };
 const registers = { A: 0, B: 1, C: 2, S: 3 };
 let cpu;
 let length = 0;
@@ -47,7 +47,7 @@ function disassemble(word) {
   if (opcode >= 9 && opcode <= 11) return `${['JMP', 'JE', 'JNE'][opcode - 9]} ${word >>> 8}`;
   const dst = ['A', 'B', 'C', 'S'][(word >>> 8) & 3];
   const operand = opcode === 2 ? word >>> 10 : ['A', 'B', 'C', 'S'][(word >>> 10) & 3];
-  return `${['', 'NOP', 'MOVI', 'MOV', 'ADD', 'SUB', 'LOAD', 'STORE', 'CMP'][opcode]} ${dst}, ${operand}`;
+  return `${['', 'NOP', 'MOVI', 'MOV', 'ADD', 'SUB', 'LOAD', 'STORE', 'CMP', 'JMP', 'JE', 'JNE', 'AND', 'OR', 'XOR'][opcode]} ${dst}, ${operand}`;
 }
 
 function render(message) {
@@ -73,7 +73,7 @@ function parse(source, addresses = []) {
   const words = [];
   let cursor = 0;
   function number(text, max) {
-    if (!/^(?:[0-9]+|0x[0-9a-f]+)$/i.test(text)) throw new Error('expected an unsigned decimal or hexadecimal number');
+    if (!/^(?:[0-9]+|0x[0-9a-f]+|0b[01]+)$/i.test(text)) throw new Error('expected an unsigned decimal, hexadecimal or binary number');
     const value = Number(text);
     if (!Number.isSafeInteger(value) || value > max) throw new Error(`number must be between 0 and ${max}`);
     return value;
@@ -83,8 +83,34 @@ function parse(source, addresses = []) {
     if (!Object.hasOwn(registers, name)) throw new Error('expected register S, A, B or C');
     return registers[name];
   }
-  for (const [index, raw] of source.split(/\r?\n/).entries()) {
-    const line = raw.split(';', 1)[0].trim();
+  const lines = source.split(/\r?\n/);
+  const labels = new Map();
+  // First pass collects absolute addresses, including forward references.
+  for (const [index, raw] of lines.entries()) {
+    let line = raw.split(';', 1)[0].trim();
+    try {
+      const label = /^([a-z_][a-z0-9_]*):/i.exec(line);
+      if (label) {
+        const name = label[1].toUpperCase();
+        if (labels.has(name)) throw new Error(`duplicate label ${label[1]}`);
+        if (cursor >= 32768) throw new Error('label is outside memory');
+        labels.set(name, cursor);
+        line = line.slice(label[0].length).trim();
+      }
+      if (!line) continue;
+      if (line.startsWith('#')) {
+        const target = number(line.slice(1), 32767);
+        if (target < cursor) throw new Error('address directive cannot move backwards or overlap previous words');
+        cursor = target;
+      } else {
+        if (cursor >= 32768) throw new Error('program exceeds memory (32768 words)');
+        cursor++;
+      }
+    } catch (error) { throw new Error(`Line ${index + 1}: ${error.message}.`); }
+  }
+  cursor = 0;
+  for (const [index, raw] of lines.entries()) {
+    const line = raw.split(';', 1)[0].trim().replace(/^[a-z_][a-z0-9_]*:\s*/i, '');
     if (!line) continue;
     try {
       if (line.startsWith('#')) {
@@ -106,7 +132,9 @@ function parse(source, addresses = []) {
         word = cpu.encode(ops.NOP, 0, 0) >>> 0;
       } else if (['JMP', 'JE', 'JNE'].includes(op)) {
         if (args.length !== 1) throw new Error(`${op} expects one address`);
-        word = cpu.encode(ops[op], 0, number(args[0], 32767)) >>> 0;
+        const target = /^[a-z_][a-z0-9_]*$/i.test(args[0]) ? labels.get(args[0].toUpperCase()) : number(args[0], 32767);
+        if (target === undefined) throw new Error(`unknown label ${args[0]}`);
+        word = cpu.encode(ops[op], 0, target) >>> 0;
       } else if (Object.hasOwn(ops, op)) {
         if (args.length !== 2) throw new Error(`${op} expects two comma-separated operands`);
         const dst = reg(args[0]);
