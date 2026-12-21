@@ -171,7 +171,9 @@ impl Instruction for Jump {
         let taken = match self.condition { JumpCondition::Always => true, JumpCondition::Equal => equal, JumpCondition::NotEqual => !equal, JumpCondition::Overflow => cpu.s & OVERFLOW_FLAG != 0 };
         let mut next = cpu.clone();
         if taken {
-            cpu.memory.read(self.target).map_err(InstructionExecutionError::MemoryAccess)?;
+            if self.target >= crate::MEMORY_WORDS as Word {
+                return Err(InstructionExecutionError::MemoryAccess(crate::MemoryAccessError { address: self.target }));
+            }
             next.pc = self.target;
         } else { advance(&mut next); }
         Ok(next)

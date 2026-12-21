@@ -1,38 +1,51 @@
-const { test } = require('node:test');
+const { test, before } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const vm = require('node:vm');
+let assemble;
+before(async () => { ({ assemble } = await import('./assembler.mjs')); });
+const encode = (op, dst, operand) => (op | (dst << 8) | (operand << (op >= 9 && op <= 11 || op === 15 ? 8 : 10))) >>> 0;
+const parse = (source, addresses = []) => assemble(source, encode, addresses).words;
 
-const source = fs.readFileSync('web/app.js', 'utf8');
-const parser = source.slice(source.indexOf('function parse('), source.indexOf('\nfunction loadProgram('));
-const context = vm.createContext({ cpu: { encode: (op, dst, operand) => op | (dst << 8) | (operand << (op >= 9 && op <= 11 || op === 15 ? 8 : 10)) } });
-vm.runInContext(`const ops = { NOP:1, MOVI:2, MOV:3, ADD:4, SUB:5, LOAD:6, STORE:7, CMP:8, JMP:9, JE:10, JNE:11, AND:12, OR:13, XOR:14, JO:15 }; const registers = { A:0, B:1, C:2, S:3 }; ${parser}`, context);
-const parse = input => Array.from(context.parse(input));
-
-test('binary and hexadecimal literals in all numeric contexts', () => {
-  assert.deepEqual(parse('#0B10\nword 0XfF\nmovi a, 0b0011\njmp 0x10'), [0, 0, 255, 2 | (3 << 10), 9 | (16 << 8)]);
-  assert.deepEqual(parse('word 0xffffffff\nword 0B101\nword 123'), [0xffffffff, 5, 123]);
-  for (const s of ['word 0b102', 'word 0x', 'word 4294967296', 'movi a, 0x400000', '#0x8000', 'jmp 0b1000000000000000']) assert.throws(() => parse(s), /Line 1/);
+test('numeric literals and address forms, with bounds', () => {
+  assert.deepEqual(parse('#0B10\n@asm:data 0XfF\nmovi a, 0b0011\njmp 0x10'), [0, 0, 255, 2 | (3 << 10), 9 | (16 << 8)]);
+  assert.deepEqual(parse('@asm:data 0xffffffff, 0B101, 123'), [0xffffffff, 5, 123]);
+  assert.deepEqual(parse('@asm:address 2\nnop'), [0, 0, 1]);
+  for (const s of ['@asm:data 0b102', '@asm:data 0x', '@asm:data 4294967296', 'movi a, 0x400000', '#0x8000', 'jmp 32768', '#target', '@asm:address target', 'word 123']) assert.throws(() => parse(s), /Line 1/);
 });
 
-test('JO accepts numeric and forward label addresses', () => {
+test('labels, aliases and case insensitive references', () => {
   assert.deepEqual(parse('jo end\njo 0x7\nend: nop'), [15 | (2 << 8), 15 | (7 << 8), 1]);
-  for (const input of ['jo', 'jo missing', 'jo 32768', 'jo a, b']) assert.throws(() => parse(input), /Line 1/);
-});
-
-test('MOVI resolves label addresses as immediates', () => {
   assert.deepEqual(parse('movi a, data\ndata:'), [2 | (1 << 10)]);
-  assert.deepEqual(parse('start: nop\nmovi b, StArT\nmovi c, end\n#10\nend: nop'), [1, 2 | (1 << 8), 2 | (2 << 8) | (10 << 10), 0, 0, 0, 0, 0, 0, 0, 1]);
-  assert.deepEqual(parse('movi a, 0x3fffff\nmovi b, 0b10'), [(2 | (0x3fffff << 10)) >>> 0, 2 | (1 << 8) | (2 << 10)]);
-  assert.throws(() => parse('movi a, missing'), /Line 1: unknown label missing/i);
-  assert.throws(() => parse('movi a, "data"\ndata:'), /Line 1:/);
-  assert.throws(() => parse('movi a, 0x400000'), /Line 1:/);
-});
-
-test('forward and backward case insensitive labels and directives', () => {
   assert.deepEqual(parse('jmp End\nloop: and a, b\njne LOOP\n#0x8\nend: xor b, c\nje loop'), [9 | 8 << 8, 12 | 1 << 10, 11 | 1 << 8, 0, 0, 0, 0, 0, 14 | 1 << 8 | 2 << 10, 10 | 1 << 8]);
-  assert.deepEqual(parse('start:\nor a, b\njmp start'), [13 | 1 << 10, 9]);
   assert.throws(() => parse('x: nop\nX: nop'), /Line 2: duplicate label/i);
   assert.throws(() => parse('jmp missing'), /Line 1: unknown label/i);
   assert.throws(() => parse('#2\nnop\n#1'), /Line 3/);
+  assert.throws(() => parse('movi a, "data"\ndata:'), /Line 1:/);
+});
+
+test('data strings and characters expand with quote-aware commas and comments', () => {
+  const addresses = [];
+  assert.deepEqual(parse('@asm:data "a, b; c", \'"\', ";", \'\\\', end ; ignored\nend: movi a, \';\'', addresses), [97,44,32,98,59,32,99,34,59,92,11, 2 | (59 << 10)]);
+  assert.deepEqual(addresses[0], {start: 0, end: 10});
+  assert.deepEqual(addresses[1], {start: 11, end: 11});
+  for (const s of ['@asm:data ""', '@asm:data "é"', "@asm:data 'ab'", "@asm:data ''", '@asm:data "unterminated', '@asm:data 1,,2', 'movi a, "a"', '@asm:data', "@asm:data 'é'"]) assert.throws(() => parse(s), /Line 1/);
+});
+
+test('device definitions, forward aliases, cycles, collisions and limits', () => {
+  const program = '@io:lamp Lamp_1, home\n@io:switch button, 0x7fff\nMOVI a, lAMp_1\n@asm:address 50\nhome:';
+  const result = assemble(program, encode);
+  assert.deepEqual(result.words, [2 | (50 << 10)]);
+  assert.deepEqual(result.devices, [{kind:'lamp', name:'Lamp_1', address:50}, {kind:'switch', name:'button', address:32767}]);
+  for (const s of [
+    '@io:lamp x, x', '@io:lamp x, y\n@io:switch y, x', '@io:lamp x, missing',
+    '@io:lamp x, 4\n@io:switch y, 4', '@io:lamp x, 0\nnop', '@io:lamp x, 2\n@asm:data "abc"',
+    '@io:lamp x, 3\nX: nop', 'nop\n@io:switch x, 5', '@io:lamp x, #5', '@io:lamp 1x, 5', '@io:lamp x, 32768'
+  ]) assert.throws(() => assemble(s, encode), /Line/);
+  assert.doesNotThrow(() => assemble('@io:lamp x, 3\n#4\nnop', encode));
+});
+
+test('multiword end of memory and address gutter', () => {
+  const addresses = [];
+  assert.equal(parse('#32766\n@asm:data "ab"', addresses).length, 32768);
+  assert.deepEqual(addresses[1], {start:32766, end:32767});
+  assert.throws(() => parse('#32767\n@asm:data "ab"'), /Line 2/);
 });

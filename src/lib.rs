@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::collections::BTreeMap;
 
 mod instructions;
 pub use instructions::*;
@@ -16,7 +17,11 @@ type Chunk = [Word; WORDS_PER_CHUNK];
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Memory {
     chunks: [Option<Arc<Chunk>>; CHUNK_COUNT],
+    devices: BTreeMap<Word, Device>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Device { Lamp(bool), Switch(bool) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MemoryAccessError {
@@ -32,13 +37,36 @@ impl Memory {
         Ok((index / WORDS_PER_CHUNK, index % WORDS_PER_CHUNK))
     }
 
+    /// Map a new zero-initialized device. Loading code must check collisions first.
+    pub fn map_device(&mut self, address: Word, device: Device) -> bool {
+        if Self::location(address).is_err() || self.devices.contains_key(&address) { return false; }
+        self.devices.insert(address, device);
+        true
+    }
+
+    pub fn device(&self, address: Word) -> Option<Device> { self.devices.get(&address).copied() }
+
+    pub fn set_switch(&mut self, address: Word, value: bool) -> bool {
+        if let Some(Device::Switch(state)) = self.devices.get_mut(&address) { *state = value; true } else { false }
+    }
+
     pub fn read(&self, address: Word) -> Result<Word, MemoryAccessError> {
         let (chunk, offset) = Self::location(address)?;
+        match self.devices.get(&address) {
+            Some(Device::Lamp(_)) => return Err(MemoryAccessError { address }),
+            Some(Device::Switch(value)) => return Ok(Word::from(*value)),
+            None => {}
+        }
         Ok(self.chunks[chunk].as_ref().map_or(0, |words| words[offset]))
     }
 
     pub fn write(&mut self, address: Word, value: Word) -> Result<(), MemoryAccessError> {
         let (chunk, offset) = Self::location(address)?;
+        match self.devices.get_mut(&address) {
+            Some(Device::Lamp(state)) => { *state = value != 0; return Ok(()); }
+            Some(Device::Switch(_)) => return Err(MemoryAccessError { address }),
+            None => {}
+        }
         if value == 0 && self.chunks[chunk].is_none() {
             return Ok(());
         }

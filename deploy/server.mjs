@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 const files = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/assembler.mjs': ['assembler.mjs', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
   '/toy_cpu_web.wasm': ['toy_cpu_web.wasm', 'application/wasm'],
 };

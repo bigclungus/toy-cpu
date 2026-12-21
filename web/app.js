@@ -1,3 +1,5 @@
+import { assemble } from './assembler.mjs?v=20261221-io';
+
 const $ = id => document.getElementById(id);
 const editor = $('program');
 const status = $('status');
@@ -6,26 +8,29 @@ const step = $('step');
 const run = $('run');
 const stop = $('stop');
 const address = $('address');
-const ops = { NOP: 1, MOVI: 2, MOV: 3, ADD: 4, SUB: 5, LOAD: 6, STORE: 7, CMP: 8, JMP: 9, JE: 10, JNE: 11, AND: 12, OR: 13, XOR: 14, JO: 15 };
-const registers = { A: 0, B: 1, C: 2, S: 3 };
 let cpu;
 let length = 0;
 let ready = false;
 let running = false;
 let loaded = false;
 let lineAddresses = [];
+let devices = [];
+let deviceRows = [];
 const gutter = $('gutter');
 const highlights = $('highlights');
 
 function updateLines() {
   const current = loaded && cpu ? cpu.pc() >>> 0 : null;
   const rows = editor.value.split(/\r?\n/);
+  const width = lineAddresses.reduce((max, range) => Math.max(max, range.start === range.end ? String(range.start).length : `${range.start}–${range.end}`.length), 5);
+  document.querySelector('.editor-shell').style.setProperty('--gutter-width', `calc(${width}ch + 0.5rem)`);
   gutter.replaceChildren();
   highlights.replaceChildren();
   for (let i = 0; i < rows.length; i++) {
-    const active = lineAddresses[i] !== undefined && lineAddresses[i] === current;
+    const range = lineAddresses[i];
+    const active = current !== null && range !== undefined && current >= range.start && current <= range.end;
     const number = document.createElement('div');
-    number.textContent = lineAddresses[i] === undefined ? '' : lineAddresses[i];
+    number.textContent = range === undefined ? '' : range.start === range.end ? `${range.start}` : `${range.start}–${range.end}`;
     number.className = active ? 'active' : '';
     gutter.append(number);
     const highlight = document.createElement('div');
@@ -57,10 +62,23 @@ function render(message) {
   const addr = address.value;
   const n = Number(addr);
   if (addr !== '' && Number.isInteger(n) && n >= 0 && n < 32768) {
-    const word = cpu.memory_read(n) >>> 0;
-    $('memory').textContent = `Memory[${n}] = ${word} (${disassemble(word)})`;
+    const device = devices.find(d => d.address === n);
+    if (device) {
+      const state = cpu.device_state(n);
+      $('memory').textContent = `${device.kind} ${device.name} at ${n}: ${state ? 'on' : 'off'} (${device.kind === 'lamp' ? 'write-only' : 'read-only'})`;
+    } else {
+      const word = cpu.memory_read(n) >>> 0;
+      $('memory').textContent = `Memory[${n}] = ${word} (${disassemble(word)})`;
+    }
   } else {
     $('memory').textContent = 'Enter a valid word address (0 to 32767).';
+  }
+  for (const { device, control } of deviceRows) {
+    const on = cpu.device_state(device.address) === 1;
+    if (device.kind === 'lamp') {
+      control.textContent = on ? 'On' : 'Off';
+      control.classList.toggle('on', on);
+    } else control.checked = on;
   }
   status.textContent = message;
   updateLines();
@@ -70,103 +88,50 @@ function render(message) {
   editor.disabled = running;
 }
 
-function parse(source, addresses = []) {
-  const words = [];
-  let cursor = 0;
-  function number(text, max) {
-    if (!/^(?:[0-9]+|0x[0-9a-f]+|0b[01]+)$/i.test(text)) throw new Error('expected an unsigned decimal, hexadecimal or binary number');
-    const value = Number(text);
-    if (!Number.isSafeInteger(value) || value > max) throw new Error(`number must be between 0 and ${max}`);
-    return value;
+function buildDevices() {
+  const container = $('devices');
+  container.replaceChildren();
+  deviceRows = [];
+  if (!devices.length) {
+    container.textContent = 'No I/O devices declared.';
+    return;
   }
-  function reg(text) {
-    const name = text?.toUpperCase();
-    if (!Object.hasOwn(registers, name)) throw new Error('expected register S, A, B or C');
-    return registers[name];
+  for (const device of devices) {
+    const row = document.createElement('div');
+    row.className = 'device';
+    const label = document.createElement('label');
+    label.textContent = `${device.name} (${device.kind}, ${device.address}) `;
+    const control = document.createElement(device.kind === 'lamp' ? 'output' : 'input');
+    if (device.kind === 'lamp') control.className = 'lamp';
+    else {
+      control.type = 'checkbox';
+      control.addEventListener('change', () => {
+        cpu.device_set_switch(device.address, Number(control.checked));
+        render(status.textContent);
+      });
+    }
+    label.append(control);
+    row.append(label);
+    container.append(row);
+    deviceRows.push({ device, control });
   }
-  const lines = source.split(/\r?\n/);
-  const labels = new Map();
-  function valueOrLabel(text, max) {
-    if (!/^[a-z_][a-z0-9_]*$/i.test(text)) return number(text, max);
-    const value = labels.get(text.toUpperCase());
-    if (value === undefined) throw new Error(`unknown label ${text}`);
-    if (value > max) throw new Error(`number must be between 0 and ${max}`);
-    return value;
-  }
-  // First pass collects absolute addresses, including forward references.
-  for (const [index, raw] of lines.entries()) {
-    let line = raw.split(';', 1)[0].trim();
-    try {
-      const label = /^([a-z_][a-z0-9_]*):/i.exec(line);
-      if (label) {
-        const name = label[1].toUpperCase();
-        if (labels.has(name)) throw new Error(`duplicate label ${label[1]}`);
-        if (cursor >= 32768) throw new Error('label is outside memory');
-        labels.set(name, cursor);
-        line = line.slice(label[0].length).trim();
-      }
-      if (!line) continue;
-      if (line.startsWith('#')) {
-        const target = number(line.slice(1), 32767);
-        if (target < cursor) throw new Error('address directive cannot move backwards or overlap previous words');
-        cursor = target;
-      } else {
-        if (cursor >= 32768) throw new Error('program exceeds memory (32768 words)');
-        cursor++;
-      }
-    } catch (error) { throw new Error(`Line ${index + 1}: ${error.message}.`); }
-  }
-  cursor = 0;
-  for (const [index, raw] of lines.entries()) {
-    const line = raw.split(';', 1)[0].trim().replace(/^[a-z_][a-z0-9_]*:\s*/i, '');
-    if (!line) continue;
-    try {
-      if (line.startsWith('#')) {
-        const target = number(line.slice(1), 32767);
-        if (target < cursor) throw new Error('address directive cannot move backwards or overlap previous words');
-        cursor = target;
-        continue;
-      }
-      const match = /^([a-z]+)(?:\s+(.*))?$/i.exec(line);
-      if (!match) throw new Error('invalid syntax');
-      const op = match[1].toUpperCase();
-      const args = match[2] === undefined ? [] : match[2].split(',').map(s => s.trim());
-      let word;
-      if (op === 'WORD') {
-        if (args.length !== 1) throw new Error('WORD expects one value');
-        word = number(args[0], 0xffffffff);
-      } else if (op === 'NOP') {
-        if (args.length !== 0) throw new Error('NOP takes no operands');
-        word = cpu.encode(ops.NOP, 0, 0) >>> 0;
-      } else if (['JMP', 'JE', 'JNE', 'JO'].includes(op)) {
-        if (args.length !== 1) throw new Error(`${op} expects one address`);
-        const target = valueOrLabel(args[0], 32767);
-        word = cpu.encode(ops[op], 0, target) >>> 0;
-      } else if (Object.hasOwn(ops, op)) {
-        if (args.length !== 2) throw new Error(`${op} expects two comma-separated operands`);
-        const dst = reg(args[0]);
-        const operand = op === 'MOVI' ? valueOrLabel(args[1], 0x3fffff) : reg(args[1]);
-        word = cpu.encode(ops[op], dst, operand) >>> 0;
-      } else throw new Error(`unknown instruction ${op}`);
-      if (cursor >= 32768) throw new Error('program exceeds memory (32768 words)');
-      while (words.length < cursor) words.push(0);
-      addresses[index] = cursor;
-      words.push(word);
-      cursor++;
-    } catch (error) { throw new Error(`Line ${index + 1}: ${error.message}.`); }
-  }
-  return words;
 }
 
 function loadProgram() {
   try {
     const addresses = [];
-    const words = parse(editor.value, addresses);
+    const assembled = assemble(editor.value, cpu.encode, addresses);
+    const { words } = assembled;
     lineAddresses = addresses;
     cpu.reset();
     for (const word of words) {
       if (!cpu.append(word)) throw new Error('Could not load program into memory.');
     }
+    for (const device of assembled.devices) {
+      if (!cpu.device_add(device.address, device.kind === 'lamp' ? 1 : 2)) throw new Error('Could not map I/O device.');
+    }
+    devices = assembled.devices;
+    buildDevices();
     length = words.length;
     ready = true;
     loaded = true;
@@ -174,6 +139,8 @@ function loadProgram() {
   } catch (error) {
     ready = false;
     loaded = false;
+    devices = [];
+    buildDevices();
     render(error.message);
   }
 }
@@ -181,7 +148,7 @@ function loadProgram() {
 function executeOne() {
   const result = cpu.step();
   if (result === 2) { ready = false; return 'Invalid instruction in memory.'; }
-  if (result === 3) { ready = false; return 'Invalid memory address.'; }
+  if (result === 3) { ready = false; return 'Memory access fault (out of range or invalid device access).'; }
   if (result === 4) { running = false; return 'Arithmetic overflow or underflow. S bit 1 set; step or run to resume.'; }
   if (result === 0 || (cpu.pc() >>> 0) >= length) return 'Program finished.';
   return 'Stepped one instruction.';
@@ -192,7 +159,9 @@ editor.addEventListener('input', () => {
   ready = false;
   loaded = false;
   lineAddresses = [];
-  try { parse(editor.value, lineAddresses); } catch (_) { /* Keep addresses through the last valid line. */ }
+  devices = [];
+  buildDevices();
+  try { assemble(editor.value, cpu.encode, lineAddresses); } catch (_) { /* Keep addresses through the last valid line. */ }
   render('Program changed. Load it before executing.');
 });
 editor.addEventListener('scroll', syncScroll);
@@ -206,7 +175,7 @@ run.addEventListener('click', () => {
     if (!running) return;
     let message = '';
     for (let i = 0; i < 256 && running && ready && (cpu.pc() >>> 0) < length; i++) message = executeOne();
-    if (running && ready && (cpu.pc() >>> 0) < length) return setTimeout(batch, 0);
+    if (running && ready && (cpu.pc() >>> 0) < length) { render('Running…'); return setTimeout(batch, 0); }
     running = false;
     render(message);
   }

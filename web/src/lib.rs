@@ -1,6 +1,6 @@
 //! WebAssembly execution session around the CPU library.
 use std::cell::RefCell;
-use toy_cpu::{Add, And, Or, Xor, Compare, Cpu, EncodedInstruction, Instruction, InstructionExecutionError, Jump, JumpCondition, Load, Move, MoveImmediate, Register, Store, Subtract, Word, MEMORY_WORDS};
+use toy_cpu::{Device, Add, And, Or, Xor, Compare, Cpu, EncodedInstruction, Instruction, InstructionExecutionError, Jump, JumpCondition, Load, Move, MoveImmediate, Register, Store, Subtract, Word, MEMORY_WORDS};
 
 #[derive(Default)]
 struct Session {
@@ -86,10 +86,78 @@ pub extern "C" fn pc() -> Word { SESSION.with(|s| s.borrow().cpu.pc) }
 // The UI validates addresses before calling this; invalid addresses read as zero.
 #[unsafe(no_mangle)]
 pub extern "C" fn memory_read(address: Word) -> Word { SESSION.with(|s| s.borrow().cpu.memory.read(address).unwrap_or(0)) }
+// Devices are added only after the complete program (including gaps) has been loaded.
+#[unsafe(no_mangle)]
+pub extern "C" fn device_add(address: Word, kind: u32) -> u32 {
+    let device = match kind { 1 => Device::Lamp(false), 2 => Device::Switch(false), _ => return 0 };
+    SESSION.with(|s| u32::from(s.borrow_mut().cpu.memory.map_device(address, device)))
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn device_set_switch(address: Word, value: u32) -> u32 {
+    SESSION.with(|s| u32::from(s.borrow_mut().cpu.memory.set_switch(address, value != 0)))
+}
+// 0/1 = state, 2 = not a device.
+#[unsafe(no_mangle)]
+pub extern "C" fn device_state(address: Word) -> u32 {
+    SESSION.with(|s| match s.borrow().cpu.memory.device(address) {
+        Some(Device::Lamp(value) | Device::Switch(value)) => u32::from(value),
+        None => 2,
+    })
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn devices_route_reads_writes_faults_and_reset() {
+        let mut s = Session::default();
+        // movi a, 100; movi b, 7; store a,b; movi a, 101; load c,a
+        for (op, dst, arg) in [(2,0,100), (2,1,7), (7,0,1), (2,0,101), (6,2,0)] {
+            assert!(s.append(encode_instruction(op, dst, arg)));
+        }
+        assert!(s.cpu.memory.map_device(100, Device::Lamp(false)));
+        assert!(s.cpu.memory.map_device(101, Device::Switch(false)));
+        assert!(!s.cpu.memory.map_device(100, Device::Switch(false)));
+        assert!(!s.cpu.memory.map_device(MEMORY_WORDS as u32, Device::Lamp(false)));
+        assert!(s.cpu.memory.set_switch(101, true));
+        for _ in 0..5 { assert_eq!(s.step(), 1); }
+        assert_eq!(s.cpu.memory.device(100), Some(Device::Lamp(true)));
+        assert_eq!((s.cpu.c, s.cpu.pc), (1, 5));
+        assert_eq!(s.cpu.memory.read(100), Err(toy_cpu::MemoryAccessError { address: 100 }));
+        assert!(s.cpu.memory.write(100, 0).is_ok());
+        assert_eq!(s.cpu.memory.device(100), Some(Device::Lamp(false)));
+        s.cpu.pc = 4;
+        s.cpu.a = 100;
+        let before = s.cpu.clone();
+        assert_eq!(s.step(), 3);
+        assert_eq!(s.cpu, before);
+        s.cpu.pc = 2;
+        s.cpu.a = 101;
+        let before = s.cpu.clone();
+        assert_eq!(s.step(), 3);
+        assert_eq!(s.cpu, before);
+        assert!(!s.cpu.memory.set_switch(100, true));
+        s = Session::default();
+        assert!(s.cpu.memory.map_device(100, Device::Lamp(false)));
+        assert!(s.cpu.memory.map_device(101, Device::Switch(false)));
+        assert_eq!(s.cpu.memory.device(100), Some(Device::Lamp(false)));
+        assert_eq!(s.cpu.memory.device(101), Some(Device::Switch(false)));
+    }
+
+    #[test]
+    fn instruction_fetch_obeys_device_read_rules() {
+        let mut s = Session::default();
+        assert!(s.append(encode_instruction(9, 0, 1)));
+        assert!(s.append(0)); // A loader-created gap inside the loaded image.
+        assert!(s.append(encode_instruction(1, 0, 0)));
+        assert!(s.cpu.memory.map_device(1, Device::Lamp(false)));
+        assert_eq!(s.step(), 1);
+        assert_eq!(s.cpu.pc, 1);
+        let before = s.cpu.clone();
+        assert_eq!(s.step(), 3);
+        assert_eq!(s.cpu, before);
+    }
+
     #[test]
     fn arithmetic_fault_stops_then_can_branch_on_overflow() {
         let mut s = Session::default();
