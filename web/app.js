@@ -6,7 +6,7 @@ const step = $('step');
 const run = $('run');
 const stop = $('stop');
 const address = $('address');
-const ops = { NOP: 1, MOVI: 2, MOV: 3, ADD: 4, SUB: 5, LOAD: 6, STORE: 7, CMP: 8, JMP: 9, JE: 10, JNE: 11, AND: 12, OR: 13, XOR: 14 };
+const ops = { NOP: 1, MOVI: 2, MOV: 3, ADD: 4, SUB: 5, LOAD: 6, STORE: 7, CMP: 8, JMP: 9, JE: 10, JNE: 11, AND: 12, OR: 13, XOR: 14, JO: 15 };
 const registers = { A: 0, B: 1, C: 2, S: 3 };
 let cpu;
 let length = 0;
@@ -44,6 +44,7 @@ function disassemble(word) {
   if (!cpu.valid_instruction(word)) return 'Invalid instruction';
   const opcode = word & 0xff;
   if (opcode === 1) return 'NOP';
+  if (opcode === 15) return `JO ${word >>> 8}`;
   if (opcode >= 9 && opcode <= 11) return `${['JMP', 'JE', 'JNE'][opcode - 9]} ${word >>> 8}`;
   const dst = ['A', 'B', 'C', 'S'][(word >>> 8) & 3];
   const operand = opcode === 2 ? word >>> 10 : ['A', 'B', 'C', 'S'][(word >>> 10) & 3];
@@ -137,7 +138,7 @@ function parse(source, addresses = []) {
       } else if (op === 'NOP') {
         if (args.length !== 0) throw new Error('NOP takes no operands');
         word = cpu.encode(ops.NOP, 0, 0) >>> 0;
-      } else if (['JMP', 'JE', 'JNE'].includes(op)) {
+      } else if (['JMP', 'JE', 'JNE', 'JO'].includes(op)) {
         if (args.length !== 1) throw new Error(`${op} expects one address`);
         const target = valueOrLabel(args[0], 32767);
         word = cpu.encode(ops[op], 0, target) >>> 0;
@@ -181,6 +182,7 @@ function executeOne() {
   const result = cpu.step();
   if (result === 2) { ready = false; return 'Invalid instruction in memory.'; }
   if (result === 3) { ready = false; return 'Invalid memory address.'; }
+  if (result === 4) { running = false; return 'Arithmetic overflow or underflow. S bit 1 set; step or run to resume.'; }
   if (result === 0 || (cpu.pc() >>> 0) >= length) return 'Program finished.';
   return 'Stepped one instruction.';
 }
@@ -203,8 +205,8 @@ run.addEventListener('click', () => {
   function batch() {
     if (!running) return;
     let message = '';
-    for (let i = 0; i < 256 && ready && (cpu.pc() >>> 0) < length; i++) message = executeOne();
-    if (ready && (cpu.pc() >>> 0) < length) return setTimeout(batch, 0);
+    for (let i = 0; i < 256 && running && ready && (cpu.pc() >>> 0) < length; i++) message = executeOne();
+    if (running && ready && (cpu.pc() >>> 0) < length) return setTimeout(batch, 0);
     running = false;
     render(message);
   }

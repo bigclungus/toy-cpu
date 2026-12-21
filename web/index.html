@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Toy CPU</title>
-  <link rel="stylesheet" href="style.css?v=20261221-bitwise-labels">
+  <link rel="stylesheet" href="style.css?v=20261221-overflow">
 </head>
 <body>
   <main>
@@ -72,8 +72,8 @@ STORE A, C    ; 11: memory[100] = 15</textarea>
               <tr><th scope="row"><code>NOP</code></th><td><code>NOP</code></td><td>Advance PC without changing registers or memory.</td></tr>
               <tr><th scope="row"><code>MOVI</code></th><td><code>MOVI reg, imm22</code></td><td>Set the register to the immediate.</td></tr>
               <tr><th scope="row"><code>MOV</code></th><td><code>MOV reg, reg</code></td><td>Copy the second register to the first.</td></tr>
-              <tr><th scope="row"><code>ADD</code></th><td><code>ADD reg, reg</code></td><td>Add the second register to the first, wrapping at 32 bits.</td></tr>
-              <tr><th scope="row"><code>SUB</code></th><td><code>SUB reg, reg</code></td><td>Subtract the second register from the first, wrapping at 32 bits.</td></tr>
+              <tr><th scope="row"><code>ADD</code></th><td><code>ADD reg, reg</code></td><td>Checked unsigned addition; fault on overflow.</td></tr>
+              <tr><th scope="row"><code>SUB</code></th><td><code>SUB reg, reg</code></td><td>Checked unsigned subtraction; fault on underflow.</td></tr>
               <tr><th scope="row"><code>AND</code></th><td><code>AND reg, reg</code></td><td>Bitwise AND into the first register.</td></tr>
               <tr><th scope="row"><code>OR</code></th><td><code>OR reg, reg</code></td><td>Bitwise OR into the first register.</td></tr>
               <tr><th scope="row"><code>XOR</code></th><td><code>XOR reg, reg</code></td><td>Bitwise XOR into the first register.</td></tr>
@@ -83,18 +83,19 @@ STORE A, C    ; 11: memory[100] = 15</textarea>
               <tr><th scope="row"><code>JMP</code></th><td><code>JMP addr</code></td><td>Jump unconditionally.</td></tr>
               <tr><th scope="row"><code>JE</code></th><td><code>JE addr</code></td><td>Jump if S bit 0 is set.</td></tr>
               <tr><th scope="row"><code>JNE</code></th><td><code>JNE addr</code></td><td>Jump if S bit 0 is clear.</td></tr>
+              <tr><th scope="row"><code>JO</code></th><td><code>JO addr</code></td><td>Jump if S bit 1 (overflow/underflow) is set.</td></tr>
               <tr><th scope="row">Directive <code>#</code></th><td><code>#addr</code></td><td>Set the address for subsequent words; no space is allowed after <code>#</code>.</td></tr>
               <tr><th scope="row">Directive <code>WORD</code></th><td><code>WORD word32</code></td><td>Place a raw 32-bit word in memory. If executed, it must decode to an instruction.</td></tr>
             </tbody>
           </table>
         </div>
         <p>Directives may equal the next free address, but may not move backwards or overlap earlier words. Forward gaps contain zeros; directives emit no words.</p>
-        <p>Instructions advance PC by one unless a jump is taken. Jump targets and directives are absolute word addresses from 0 to 32767. Memory has 32,768 words shared by program and data: a store can overwrite code. Invalid addresses or instruction encodings stop execution without advancing PC. Executing a zero-filled gap is an invalid instruction.</p>
+        <p>Instructions advance PC by one unless a jump is taken. ADD overflow or SUB underflow leaves the destination unchanged, sets S bit 1 and stops execution with PC at the next instruction. Step or Run resumes, so a following <code>JO handler</code> can branch. Successful ADD/SUB clear bit 1, including when S is the destination. Other instructions leave it alone unless they explicitly write S. Jump targets and directives are absolute word addresses from 0 to 32767. Memory has 32,768 words shared by program and data: a store can overwrite code. Invalid addresses or instruction encodings stop execution without advancing PC. Executing a zero-filled gap is an invalid instruction.</p>
         <p>The gutter shows assembled word addresses, not source line numbers. The highlighted row is the loaded program's current PC; editing clears it until you load again.</p>
         <p>Load resets the CPU. Execution stops when PC reaches the end of the loaded words; there is no halt instruction. Editing requires loading again.</p>
       </aside>
     </div>
   </main>
-  <script type="module" src="app.js?v=20261221-bitwise-labels"></script>
+  <script type="module" src="app.js?v=20261221-overflow"></script>
 </body>
 </html>

@@ -58,9 +58,12 @@ pub struct Cpu {
     pub memory: Memory,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstructionExecutionError {
     MemoryAccess(MemoryAccessError),
+    /// The operation did not write its destination. The supplied state has the
+    /// overflow flag set and PC advanced, allowing a debugger to resume at JO.
+    ArithmeticOverflow(Box<Cpu>),
 }
 
 pub trait Instruction {

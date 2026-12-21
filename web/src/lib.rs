@@ -1,6 +1,6 @@
 //! WebAssembly execution session around the CPU library.
 use std::cell::RefCell;
-use toy_cpu::{Add, And, Or, Xor, Compare, Cpu, EncodedInstruction, Instruction, Jump, JumpCondition, Load, Move, MoveImmediate, Register, Store, Subtract, Word, MEMORY_WORDS};
+use toy_cpu::{Add, And, Or, Xor, Compare, Cpu, EncodedInstruction, Instruction, InstructionExecutionError, Jump, JumpCondition, Load, Move, MoveImmediate, Register, Store, Subtract, Word, MEMORY_WORDS};
 
 #[derive(Default)]
 struct Session {
@@ -16,14 +16,15 @@ impl Session {
         true
     }
 
-    // 0 = finished, 1 = executed, 2 = invalid encoding, 3 = memory error.
+    // 0 = finished, 1 = executed, 2 = invalid encoding, 3 = memory error, 4 = arithmetic fault.
     fn step(&mut self) -> u32 {
         if self.cpu.pc as usize >= self.length { return 0; }
         let Ok(word) = self.cpu.memory.read(self.cpu.pc) else { return 3; };
         let Ok(instruction) = EncodedInstruction::decode(word) else { return 2; };
         match instruction.execute(&self.cpu) {
             Ok(next) => { self.cpu = next; 1 }
-            Err(_) => 3,
+            Err(InstructionExecutionError::ArithmeticOverflow(state)) => { self.cpu = *state; 4 }
+            Err(InstructionExecutionError::MemoryAccess(_)) => 3,
         }
     }
 }
@@ -52,7 +53,7 @@ fn encode_instruction(op: u32, dst: u32, operand: u32) -> Word {
                 _ => unreachable!(),
             }
         }
-        9..=11 if dst == 0 => EncodedInstruction::Jump(Jump { target: operand, condition: match op { 9 => JumpCondition::Always, 10 => JumpCondition::Equal, 11 => JumpCondition::NotEqual, _ => unreachable!() } }),
+        9..=11 | 15 if dst == 0 => EncodedInstruction::Jump(Jump { target: operand, condition: match op { 9 => JumpCondition::Always, 10 => JumpCondition::Equal, 11 => JumpCondition::NotEqual, 15 => JumpCondition::Overflow, _ => unreachable!() } }),
         _ => return 0,
     };
     instruction.encode().unwrap_or(0)
@@ -89,6 +90,21 @@ pub extern "C" fn memory_read(address: Word) -> Word { SESSION.with(|s| s.borrow
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn arithmetic_fault_stops_then_can_branch_on_overflow() {
+        let mut s = Session::default();
+        for (op, dst, arg) in [(2,0,0), (2,1,1), (5,0,1), (15,0,5), (2,2,99), (2,2,42)] {
+            assert!(s.append(encode_instruction(op, dst, arg)));
+        }
+        assert_eq!(s.step(), 1);
+        assert_eq!(s.step(), 1);
+        assert_eq!(s.step(), 4);
+        assert_eq!((s.cpu.a, s.cpu.s, s.cpu.pc), (0, 2, 3));
+        assert_eq!(s.step(), 1);
+        assert_eq!(s.cpu.pc, 5);
+        assert_eq!(s.step(), 1);
+        assert_eq!(s.cpu.c, 42);
+    }
     #[test]
     fn all_instructions_execute_from_unified_memory() {
         let mut s = Session::default();

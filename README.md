@@ -24,8 +24,8 @@ The core library provides `EncodedInstruction::encode` and `EncodedInstruction::
 | 1 | `Nop` | No register or memory changes; all other bits must be zero. |
 | 2 | `MoveImmediate { dst, value }` | Set `dst` to an unsigned 22-bit immediate. |
 | 3 | `Move { dst, src }` | Copy `src` to `dst`. |
-| 4 | `Add { dst, src }` | Set `dst` to `dst + src`, wrapping at the word size. |
-| 5 | `Subtract { dst, src }` | Set `dst` to `dst - src`, wrapping at the word size. |
+| 4 | `Add { dst, src }` | Checked unsigned addition, with overflow flag and fault. |
+| 5 | `Subtract { dst, src }` | Checked unsigned subtraction, with underflow flag and fault. |
 | 6 | `Load { dst, src }` | Read memory at the word address in `src` into `dst`. |
 | 7 | `Store { dst, src }` | Write `src` to memory at the word address in `dst`. |
 | 8 | `Compare { dst, src }` | Set S bit 0 if equal, clear it otherwise, preserving other bits. |
@@ -35,10 +35,11 @@ The core library provides `EncodedInstruction::encode` and `EncodedInstruction::
 | 12 | `And { dst, src }` | Bitwise AND into `dst`. |
 | 13 | `Or { dst, src }` | Bitwise OR into `dst`. |
 | 14 | `Xor { dst, src }` | Bitwise XOR into `dst`. |
+| 15 | `Jump` with `Overflow` | Jump if S bit 1 is set, otherwise advance. |
 
 Encoding rejects immediates above 4,194,303 and jump targets beyond memory; decoding rejects unknown opcodes and nonzero reserved bits. Zero is not an instruction, so fetching from untouched memory produces a decode error. Directly executing `MoveImmediate` as a struct accepts a full `Word`; only its encoded form has the 22-bit limit. The encoding stays 32 bits if `Word` is widened later, with any upper bits rejected. Full-width immediates and a halt instruction are not defined yet.
 
-Operands are read from the input CPU, even when source and destination are the same register. Loads and stores report `InstructionExecutionError::MemoryAccess` for invalid addresses and leave the input CPU unchanged. Program and data share memory, so stores can change instructions. Callers can fetch a word from memory at `pc`, decode it, and execute it through `Instruction`; decode and memory errors are separate from instruction execution errors.
+Operands are read from the input CPU, even when source and destination are the same register. On unsigned ADD overflow or SUB underflow, execution returns `InstructionExecutionError::ArithmeticOverflow` containing a faulted CPU: S bit 1 (`OVERFLOW_FLAG`) is set, the destination and memory are otherwise unchanged, and PC points to the next instruction. The caller must adopt this state to inspect or resume it. The browser stops Run on this fault; Step or Run resumes, allowing a following `JO` to branch. A successful ADD or SUB clears bit 1; other instructions preserve it unless they explicitly write S. When S is the arithmetic destination, the flag update happens after the destination write. CMP only updates bit 0. Loads and stores report `InstructionExecutionError::MemoryAccess` for invalid addresses and leave the input CPU unchanged. Program and data share memory, so stores can change instructions. Callers can fetch a word from memory at `pc`, decode it, and execute it through `Instruction`; decode and memory errors are separate from instruction execution errors.
 
 Run `cargo test` to check the implementation.
 
@@ -75,8 +76,8 @@ Numbers are unsigned decimal, `0x` hexadecimal, or `0b` binary. Prefixes and hex
 | `NOP` | `NOP` | Advance PC without changing registers or memory. |
 | `MOVI` | `MOVI reg, imm22` | Set the register to the immediate. |
 | `MOV` | `MOV reg, reg` | Copy the second register to the first. |
-| `ADD` | `ADD reg, reg` | Add the second register to the first, wrapping at 32 bits. |
-| `SUB` | `SUB reg, reg` | Subtract the second register from the first, wrapping at 32 bits. |
+| `ADD` | `ADD reg, reg` | Checked unsigned addition; fault on overflow. |
+| `SUB` | `SUB reg, reg` | Checked unsigned subtraction; fault on underflow. |
 | `AND` | `AND reg, reg` | Bitwise AND the registers, storing the result in the first. |
 | `OR` | `OR reg, reg` | Bitwise OR the registers, storing the result in the first. |
 | `XOR` | `XOR reg, reg` | Bitwise XOR the registers, storing the result in the first. |
@@ -86,10 +87,11 @@ Numbers are unsigned decimal, `0x` hexadecimal, or `0b` binary. Prefixes and hex
 | `JMP` | `JMP addr` | Jump unconditionally. |
 | `JE` | `JE addr` | Jump if S bit 0 is set. |
 | `JNE` | `JNE addr` | Jump if S bit 0 is clear. |
+| `JO` | `JO addr` | Jump if S bit 1 (overflow/underflow) is set. |
 | Directive `#` | `#addr` | Set the address for subsequent words; no space is allowed after `#`. |
 | Directive `WORD` | `WORD word32` | Place a raw 32-bit word in memory. If executed, it must decode to an instruction. |
 
-`S` is readable and writable like the other registers. Instructions advance PC by one unless a jump is taken.
+`S` is readable and writable like the other registers. Instructions advance PC by one unless a jump is taken. ADD overflow and SUB underflow leave the destination unchanged, set S bit 1, advance PC, and stop execution. Step or Run can resume at the next instruction, for example `JO handler`. Successful ADD/SUB clear bit 1, even when S is the destination. Other instructions leave it alone unless they explicitly write S. Invalid memory accesses stop execution without advancing PC.
 
 A directive such as `#1000` sets the address of subsequent words. The initial address is 0. Directives may equal the next free address, but may not move backwards or overlap earlier words, including after another directive. Forward gaps contain zeros, which are not valid instructions if executed. Directives emit no words. The editor gutter shows assembled addresses; the highlighted row shows the loaded program's current PC. Editing clears the highlight until the program is loaded again.
 

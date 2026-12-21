@@ -75,11 +75,40 @@ macro_rules! binary_instruction {
     };
 }
 binary_instruction!(Move, |_: Word, src: Word| src);
-binary_instruction!(Add, |dst: Word, src: Word| dst.wrapping_add(src));
-binary_instruction!(Subtract, |dst: Word, src: Word| dst.wrapping_sub(src));
 binary_instruction!(And, |dst: Word, src: Word| dst & src);
 binary_instruction!(Or, |dst: Word, src: Word| dst | src);
 binary_instruction!(Xor, |dst: Word, src: Word| dst ^ src);
+
+/// Bit 1 of S records unsigned ADD overflow or SUB underflow.
+pub const OVERFLOW_FLAG: Word = 2;
+
+macro_rules! checked_arithmetic {
+    ($name:ident, $method:ident) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub struct $name { pub dst: Register, pub src: Register }
+        impl Instruction for $name {
+            fn execute(&self, cpu: &Cpu) -> Result<Cpu, InstructionExecutionError> {
+                let value = self.dst.read(cpu).$method(self.src.read(cpu));
+                let mut next = cpu.clone();
+                advance(&mut next);
+                match value {
+                    Some(value) => {
+                        self.dst.write(&mut next, value);
+                        // S is writable; arithmetic to S sets bit 1 after writing.
+                        next.s &= !OVERFLOW_FLAG;
+                        Ok(next)
+                    }
+                    None => {
+                        next.s |= OVERFLOW_FLAG;
+                        Err(InstructionExecutionError::ArithmeticOverflow(Box::new(next)))
+                    }
+                }
+            }
+        }
+    };
+}
+checked_arithmetic!(Add, checked_add);
+checked_arithmetic!(Subtract, checked_sub);
 
 /// Load a word from the address held in `src` into `dst`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,13 +162,13 @@ impl Instruction for Compare {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum JumpCondition { Always, Equal, NotEqual }
+pub enum JumpCondition { Always, Equal, NotEqual, Overflow }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Jump { pub target: Word, pub condition: JumpCondition }
 impl Instruction for Jump {
     fn execute(&self, cpu: &Cpu) -> Result<Cpu, InstructionExecutionError> {
         let equal = cpu.s & EQUAL_FLAG != 0;
-        let taken = match self.condition { JumpCondition::Always => true, JumpCondition::Equal => equal, JumpCondition::NotEqual => !equal };
+        let taken = match self.condition { JumpCondition::Always => true, JumpCondition::Equal => equal, JumpCondition::NotEqual => !equal, JumpCondition::Overflow => cpu.s & OVERFLOW_FLAG != 0 };
         let mut next = cpu.clone();
         if taken {
             cpu.memory.read(self.target).map_err(InstructionExecutionError::MemoryAccess)?;
@@ -200,7 +229,7 @@ impl EncodedInstruction {
             Self::Xor(i) => binary(14, i.dst, i.src),
             Self::Jump(i) => {
                 if i.target >= crate::MEMORY_WORDS as Word { return Err(EncodeError::ImmediateTooLarge); }
-                let opcode = match i.condition { JumpCondition::Always => 9, JumpCondition::Equal => 10, JumpCondition::NotEqual => 11 };
+                let opcode = match i.condition { JumpCondition::Always => 9, JumpCondition::Equal => 10, JumpCondition::NotEqual => 11, JumpCondition::Overflow => 15 };
                 opcode | (i.target << 8)
             },
         })
@@ -219,10 +248,10 @@ impl EncodedInstruction {
                 Err(DecodeError::ReservedBits)
             };
         }
-        if (9..=11).contains(&opcode) {
+        if (9..=11).contains(&opcode) || opcode == 15 {
             let target = word >> 8;
             if target >= crate::MEMORY_WORDS as Word { return Err(DecodeError::ReservedBits); }
-            let condition = match opcode { 9 => JumpCondition::Always, 10 => JumpCondition::Equal, 11 => JumpCondition::NotEqual, _ => unreachable!() };
+            let condition = match opcode { 9 => JumpCondition::Always, 10 => JumpCondition::Equal, 11 => JumpCondition::NotEqual, 15 => JumpCondition::Overflow, _ => unreachable!() };
             return Ok(Self::Jump(Jump { target, condition }));
         }
         if !(2..=8).contains(&opcode) && !(12..=14).contains(&opcode) {
@@ -297,6 +326,7 @@ mod tests {
             EncodedInstruction::Jump(Jump { target: 32767, condition: JumpCondition::Always }),
             EncodedInstruction::Jump(Jump { target: 5, condition: JumpCondition::Equal }),
             EncodedInstruction::Jump(Jump { target: 0, condition: JumpCondition::NotEqual }),
+            EncodedInstruction::Jump(Jump { target: 17, condition: JumpCondition::Overflow }),
         ];
         for instruction in instructions {
             assert_eq!(
@@ -351,25 +381,26 @@ mod tests {
         assert_eq!(Jump { target: MEMORY_WORDS as Word, condition: JumpCondition::Equal }.execute(&cpu).unwrap().pc, 4);
     }
     #[test]
-    fn instructions_preserve_input_and_use_wrapping_arithmetic() {
+    fn arithmetic_faults_set_flag_without_wrapping_and_can_resume_at_jo() {
         use Register::*;
-        let cpu = Cpu {
-            a: Word::MAX,
-            b: 1,
-            pc: Word::MAX,
-            ..Cpu::default()
-        };
-        let next = Add { dst: A, src: B }.execute(&cpu).unwrap();
-        assert_eq!((next.a, next.pc), (0, 0));
-        assert_eq!((cpu.a, cpu.pc), (Word::MAX, Word::MAX));
-        let next = Subtract { dst: B, src: A }.execute(&next).unwrap();
-        assert_eq!(next.b, 1);
-        let next = Subtract { dst: A, src: B }.execute(&next).unwrap();
-        assert_eq!(next.a, Word::MAX);
-        let next = Move { dst: C, src: A }.execute(&next).unwrap();
-        assert_eq!(next.c, Word::MAX);
-        let next = MoveImmediate { dst: C, value: 42 }.execute(&next).unwrap();
-        assert_eq!(next.c, 42);
+        let cpu = Cpu { a: Word::MAX, b: 1, s: EQUAL_FLAG | 0x80, pc: 9, ..Cpu::default() };
+        let Err(InstructionExecutionError::ArithmeticOverflow(fault)) = (Add { dst: A, src: B }).execute(&cpu) else { panic!("expected overflow"); };
+        assert_eq!((fault.a, fault.b, fault.s, fault.pc), (Word::MAX, 1, 0x83, 10));
+        assert_eq!((cpu.a, cpu.s, cpu.pc), (Word::MAX, 0x81, 9));
+        assert_eq!(Jump { target: 42, condition: JumpCondition::Overflow }.execute(&fault).unwrap().pc, 42);
+        assert_eq!(Jump { target: 42, condition: JumpCondition::Overflow }.execute(&cpu).unwrap().pc, 10);
+        let clear = Subtract { dst: A, src: B }.execute(&fault).unwrap();
+        assert_eq!((clear.a, clear.s, clear.pc), (Word::MAX - 1, 0x81, 11));
+        let underflow = Cpu { a: 0, b: 1, s: 0x81, pc: 5, ..Cpu::default() };
+        let Err(InstructionExecutionError::ArithmeticOverflow(fault)) = (Subtract { dst: A, src: B }).execute(&underflow) else { panic!("expected underflow"); };
+        assert_eq!((fault.a, fault.s, fault.pc), (0, 0x83, 6));
+        let s_dst = Cpu { s: 1, a: 1, ..Cpu::default() };
+        assert_eq!(Add { dst: S, src: A }.execute(&s_dst).unwrap().s, 0);
+        let s_fault = Cpu { s: Word::MAX, a: 1, ..Cpu::default() };
+        let Err(InstructionExecutionError::ArithmeticOverflow(fault)) = (Add { dst: S, src: A }).execute(&s_fault) else { panic!("expected overflow"); };
+        assert_eq!(fault.s, Word::MAX);
+        let cmp = Compare { dst: A, src: B }.execute(&fault).unwrap();
+        assert_ne!(cmp.s & OVERFLOW_FLAG, 0);
     }
     #[test]
     fn encoded_program_runs_from_unified_memory() {
@@ -414,7 +445,7 @@ mod tests {
         let error = InstructionExecutionError::MemoryAccess(MemoryAccessError {
             address: MEMORY_WORDS as Word,
         });
-        assert_eq!(Store { dst: A, src: B }.execute(&invalid), Err(error));
+        assert_eq!(Store { dst: A, src: B }.execute(&invalid), Err(error.clone()));
         assert_eq!(Load { dst: B, src: A }.execute(&invalid), Err(error));
         assert_eq!(invalid.pc, 0);
     }
