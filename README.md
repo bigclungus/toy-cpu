@@ -1,6 +1,9 @@
 # Toy CPU
 
-A minimal Rust library for a CPU with a status register `s`, general-purpose registers `a`, `b`, `c`, an instruction pointer, and unified word-addressed memory. All registers use `Word`, currently `u32`.
+A minimal Rust library for a CPU with a status register `s`, general-purpose registers `a`, `b`, `c`, an instruction pointer, and unified word-addressed memory. All registers use `Word`, currently `u32`. Try the [browser interface](https://apps.clung.us/toy-cpu/) or see the [assembly reference](#assembly-grammar).
+
+<details>
+<summary>CPU internals and instruction encoding</summary>
 
 Memory contains 32 chunks of 1024 words. Unallocated chunks read as zero and take only an optional pointer each. Cloning a CPU shares allocated chunks using `Arc`; a write copies only the affected shared chunk. Writing zero to an unallocated chunk does not allocate it. Reads and writes outside the memory range return `MemoryAccessError`.
 
@@ -43,9 +46,14 @@ Operands are read from the input CPU, even when source and destination are the s
 
 Run `cargo test` to check the implementation.
 
+</details>
+
 ## Browser interface
 
 The separate `web` crate depends on the CPU library, not the other way around. Its WebAssembly adapter fetches and decodes instructions from unified memory. The browser provides an assembly editor, execution controls, register and memory inspection, and an instruction reference pane. When adding a CPU instruction, update the web assembler, adapter, reference pane and tests as well.
+
+<details>
+<summary>Build and serve locally</summary>
 
 Build and serve the UI with Rust, Node.js and npm installed:
 
@@ -56,11 +64,13 @@ cp web/target/wasm32-unknown-unknown/release/toy_cpu_web.wasm web/
 npx --yes http-server web -p 8080
 ```
 
-Open http://localhost:8080/ in a browser.
+Open http://localhost:8080/ in a browser. Run `cargo test --manifest-path web/Cargo.toml` to test the adapter. The generated WebAssembly file is not checked in, so build it before serving the UI.
+
+</details>
 
 ### Assembly grammar
 
-Write one statement per line. `;` starts a comment; mnemonics and register names are case insensitive. Operands are comma-separated. The following names are placeholders, not literal text:
+Write one statement per line. Statements are CPU instructions or assembler directives; `;` starts a comment. Labels mark addresses, either on their own or before a statement. Mnemonics and register names are case insensitive. Operands are comma-separated. The following names are placeholders, not literal text:
 
 | Placeholder | Meaning |
 | --- | --- |
@@ -69,7 +79,7 @@ Write one statement per line. `;` starts a comment; mnemonics and register names
 | `addr` | Absolute word address from 0 to 32767, or a label when used as a jump target. |
 | `word32` | Raw unsigned word from 0 to 4,294,967,295. |
 
-Numbers are unsigned decimal, `0x` hexadecimal, or `0b` binary. Prefixes and hexadecimal digits are case insensitive. Labels use letters, digits and underscores, starting with a letter or underscore, and are case insensitive. Define one with `loop:` on its own line or before a statement; it denotes the current address at that point, even before an address directive. Jump targets and `MOVI` immediates may use forward or backward labels. Duplicate and unknown labels are errors. Address directives must use numeric literals.
+Numbers are unsigned decimal, `0x` hexadecimal, or `0b` binary. Prefixes and hexadecimal digits are case insensitive. Labels match `[a-zA-Z_][a-zA-Z0-9_]*` and are case insensitive. Define one with `loop:` on its own line or before a statement; it denotes the current address at that point, even before an address directive. Jump targets and `MOVI` immediates may use forward or backward labels. Duplicate and unknown labels are errors. Address directives must use numeric literals.
 
 | Mnemonic | Syntax | Effect |
 | --- | --- | --- |
@@ -93,10 +103,15 @@ Numbers are unsigned decimal, `0x` hexadecimal, or `0b` binary. Prefixes and hex
 
 `S` is readable and writable like the other registers. Instructions advance PC by one unless a jump is taken. ADD overflow and SUB underflow leave the destination unchanged, set S bit 1, advance PC, and stop execution. Step or Run can resume at the next instruction, for example `JO handler`. Successful ADD/SUB clear bit 1, even when S is the destination. Other instructions leave it alone unless they explicitly write S. Invalid memory accesses stop execution without advancing PC.
 
-A directive such as `#1000` sets the address of subsequent words. The initial address is 0. Directives may equal the next free address, but may not move backwards or overlap earlier words, including after another directive. Forward gaps contain zeros, which are not valid instructions if executed. Directives emit no words. The editor gutter shows assembled addresses; the highlighted row shows the loaded program's current PC. Editing clears the highlight until the program is loaded again.
+A directive such as `#1000` sets the address of subsequent words. The initial address is 0. Address directives may equal the next free address, but may not move backwards or overlap earlier words, including after another address directive. Forward gaps contain zeros, which are not valid instructions if executed. The `#` address directive emits no words; `WORD` emits one. The editor gutter shows assembled addresses; the highlighted row shows the loaded program's current PC. Editing clears the highlight until the program is loaded again.
 
 Load resets the CPU and copies the program into unified memory, Step executes one instruction, and Run executes until PC reaches or passes the end of the loaded program or an error occurs. Editing requires loading again. Stores can modify later instructions because memory is shared.
 
 The browser's demo sums 5 through 1 in a loop using `CMP` and `JNE`, then uses `JMP` to skip an unwanted instruction and stores 15 at word address 100. Inspect address 100 after running it.
 
-Run `cargo test --manifest-path web/Cargo.toml` to test the adapter. The generated WebAssembly file is not checked in, so build it before serving the UI.
+<details>
+<summary>Planned assembler and I/O changes, not implemented</summary>
+
+The design replaces `WORD` with `@asm:data`, adds `@asm:address` as the long form of `#`, ASCII literals and strings, and memory-mapped lamp and switch declarations. None of this syntax works in the current assembler. See the [design notes](docs/assembly-io-design.md) for label, collision, fault and device semantics.
+
+</details>

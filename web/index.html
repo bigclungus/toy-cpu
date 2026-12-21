@@ -13,7 +13,7 @@
     <div class="layout">
       <section aria-labelledby="editor-heading">
         <h2 id="editor-heading">Program</h2>
-        <p>One instruction per line. Comments start with <code>;</code>.</p>
+        <p>One statement per line. Comments start with <code>;</code>.</p>
         <label for="program">Assembly</label>
         <div class="editor-shell">
           <div class="gutter-clip" aria-hidden="true"><div id="gutter"></div></div>
@@ -57,14 +57,18 @@ STORE A, C    ; 11: memory[100] = 15</textarea>
       <aside aria-labelledby="instructions-heading" tabindex="0">
         <h2 id="instructions-heading">Instruction reference</h2>
         <h3>Assembly grammar</h3>
-        <p>One statement per line; <code>;</code> starts a comment. Mnemonics and registers are case insensitive. Operands are comma-separated. These names are placeholders, not literal text:</p>
+        <p>One statement per line, an instruction or an assembler directive; <code>;</code> starts a comment. Labels mark addresses. Mnemonics and registers are case insensitive. Operands are comma-separated. These names are placeholders, not literal text:</p>
         <ul>
           <li><code>reg</code>: register <code>S</code>, <code>A</code>, <code>B</code>, or <code>C</code>. S is readable and writable like the others.</li>
           <li><code>imm22</code>: unsigned immediate from 0 to 4,194,303, or a label address.</li>
           <li><code>addr</code>: absolute word address from 0 to 32767, or a label as a jump target. A register holding an address is still written as <code>reg</code>.</li>
           <li><code>word32</code>: raw unsigned word from 0 to 4,294,967,295.</li>
         </ul>
-        <p>Numbers are unsigned decimal, <code>0x</code> hexadecimal, or <code>0b</code> binary. Prefixes and hex digits are case insensitive. Define a case-insensitive label like <code>loop:</code> on its own line or before a statement, then use it as a jump target or <code>MOVI</code> immediate, including forward references. Labels start with a letter or underscore and contain letters, digits or underscores. Labels denote the current address, even before an address directive. Duplicate and unknown labels are errors; directives require numeric addresses.</p>
+        <p>Numbers are unsigned decimal, <code>0x</code> hexadecimal, or <code>0b</code> binary. Define a case-insensitive label like <code>loop:</code> before a statement or on its own line; use it as a jump target or <code>MOVI</code> immediate, including forward references. Address directives require numbers.</p>
+        <details>
+          <summary>More about labels and literals</summary>
+          <p>Prefixes and hex digits are case insensitive. Labels match <code>[a-zA-Z_][a-zA-Z0-9_]*</code> and denote the current address, even before an address directive. Duplicate and unknown labels are errors.</p>
+        </details>
         <div class="table-wrap">
           <table class="reference">
             <thead><tr><th scope="col">Mnemonic</th><th scope="col">Syntax</th><th scope="col">Effect</th></tr></thead>
@@ -89,10 +93,18 @@ STORE A, C    ; 11: memory[100] = 15</textarea>
             </tbody>
           </table>
         </div>
-        <p>Directives may equal the next free address, but may not move backwards or overlap earlier words. Forward gaps contain zeros; directives emit no words.</p>
-        <p>Instructions advance PC by one unless a jump is taken. ADD overflow or SUB underflow leaves the destination unchanged, sets S bit 1 and stops execution with PC at the next instruction. Step or Run resumes, so a following <code>JO handler</code> can branch. Successful ADD/SUB clear bit 1, including when S is the destination. Other instructions leave it alone unless they explicitly write S. Jump targets and directives are absolute word addresses from 0 to 32767. Memory has 32,768 words shared by program and data: a store can overwrite code. Invalid addresses or instruction encodings stop execution without advancing PC. Executing a zero-filled gap is an invalid instruction.</p>
-        <p>The gutter shows assembled word addresses, not source line numbers. The highlighted row is the loaded program's current PC; editing clears it until you load again.</p>
-        <p>Load resets the CPU. Execution stops when PC reaches the end of the loaded words; there is no halt instruction. Editing requires loading again.</p>
+        <p>Address directives cannot move backwards or overlap words. Gaps contain zeros; <code>#</code> emits no words, while <code>WORD</code> emits one.</p>
+        <p>ADD overflow or SUB underflow stops execution, sets S bit 1, and advances PC without changing the destination. Step or Run resumes, so a following <code>JO</code> can branch. Invalid memory accesses stop without advancing PC.</p>
+        <details>
+          <summary>More about execution and the editor</summary>
+          <p>Instructions advance PC by one unless a jump is taken. Successful ADD/SUB clear S bit 1, including when S is the destination. Other instructions leave it alone unless they explicitly write S. Memory has 32,768 words shared by program and data: a store can overwrite code. Invalid instruction encodings stop execution without advancing PC. Executing a zero-filled gap is an invalid instruction.</p>
+          <p>The gutter shows assembled word addresses, not source line numbers. The highlighted row is the loaded program's current PC; editing clears it until you load again.</p>
+          <p>Load resets the CPU. Execution stops when PC reaches the end of the loaded words; there is no halt instruction. Editing requires loading again.</p>
+        </details>
+        <details>
+          <summary>Planned assembler and I/O changes, not implemented</summary>
+          <p>The proposed syntax replaces <code>WORD</code> with <code>@asm:data</code>, makes <code>#</code> an alias for <code>@asm:address</code>, and adds ASCII literals, strings and memory-mapped lamps and switches. These additions do not work yet. <a href="https://github.com/bigclungus/toy-cpu/blob/main/docs/assembly-io-design.md">Read the design notes</a>.</p>
+        </details>
       </aside>
     </div>
   </main>
