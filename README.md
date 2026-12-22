@@ -66,3 +66,32 @@ A minimal Rust CPU with registers `S`, `A`, `B`, `C`, an instruction pointer, an
 | Memory / PC | 32,768 32-bit word addresses shared by program and data; stores can overwrite code. Ordinary instructions write their result then advance PC by one, including when writing PC. Jumps, CALL and RET set PC directly. Invalid memory access or instruction encoding stops without advancing PC. Zero is not a valid instruction. |
 | Load / Step / Run | Load resets the CPU and loads the program; editing requires loading again. Step executes one instruction. Run stops on an error or when PC reaches or passes the end of the loaded program. There is no halt instruction. |
 | Arithmetic fault / S bit 1 | ADD or MUL overflow or SUB underflow stops execution, sets S bit 1, leaves the destination otherwise unchanged, and advances PC. If S is the destination, its flag bit still changes. Step or Run resumes at the next instruction. Successful ADD, SUB, MUL and DIV clear bit 1, including when S is the destination. Division by zero stops without changing state, including PC and flags. Other instructions, including shifts and rotates, preserve bit 1 unless they write S. |
+
+## Building the browser app
+
+Use Node.js 24, pnpm 11, Bash and stable Rust with Cargo on your PATH.
+From the repository root, run
+
+```sh
+rustup target add wasm32-unknown-unknown
+pnpm install --frozen-lockfile
+pnpm typecheck
+pnpm build
+```
+
+The build compiles the TypeScript modules, tests and HTTP server into
+`build/`, builds the Rust WebAssembly module and stages the runtime files
+in `dist/`. Serve `dist/` over HTTP to try the page locally, for example
+with `python3 -m http.server --directory dist 8000`. Rebuild after edits.
+
+Run both Rust test suites and the browser logic tests with
+
+```sh
+cargo test --locked
+cargo test --locked --manifest-path web/Cargo.toml
+pnpm test
+```
+
+`pnpm test` rebuilds first and runs the compiled tests in Node against
+the same modules and WASM used by the page. On the Clungus host, publish
+a successful build with `clungus-app publish toy-cpu dist`.

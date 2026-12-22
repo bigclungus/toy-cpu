@@ -1,0 +1,15 @@
+{
+  "name": "toy-cpu",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.25.0",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "bash deploy/build.sh",
+    "test": "pnpm build && node --test build/web/*.test.js"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "typescript": "5.9.3"
+  }
+}

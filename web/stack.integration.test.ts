@@ -1,12 +1,12 @@
+import { instantiateCpu } from './cpu.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { assemble } from './assembler.mjs';
+import { assemble } from './assembler.js';
 
-const bytes = await readFile(new URL('./target/wasm32-unknown-unknown/release/toy_cpu_web.wasm', import.meta.url));
-const { instance } = await WebAssembly.instantiate(bytes);
-const cpu = instance.exports;
-function load(source) {
+const bytes = await readFile(new URL('./toy_cpu_web.wasm', import.meta.url));
+const cpu = await instantiateCpu(bytes);
+function load(source: string) {
   const program = assemble(source, cpu.encode);
   cpu.reset();
   if (program.stackEnabled) assert.equal(cpu.enable_stack(), 1);

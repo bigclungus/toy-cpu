@@ -1,12 +1,12 @@
+import { instantiateCpu } from './cpu.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { assemble } from './assembler.mjs';
+import { assemble } from './assembler.js';
 
-const bytes = await readFile(new URL('./target/wasm32-unknown-unknown/release/toy_cpu_web.wasm', import.meta.url));
-const { instance } = await WebAssembly.instantiate(bytes);
-const cpu = instance.exports;
-function load(source) {
+const bytes = await readFile(new URL('./toy_cpu_web.wasm', import.meta.url));
+const cpu = await instantiateCpu(bytes);
+function load(source: string) {
   const { words } = assemble(source, cpu.encode);
   cpu.reset();
   for (const word of words) assert.equal(cpu.append(word), 1);
@@ -54,7 +54,7 @@ test('32-bit shift and rotate counts 0, 31, 32, 33 and huge', () => {
     [33, 0, 0, 3, 0xc0000000],
     [0xffffffff, 0, 0, 0xc0000000, 3],
   ]) {
-    for (const [op, expected] of [['SHL', left], ['SHR', right], ['ROL', rol], ['ROR', ror]]) {
+    for (const [op, expected] of [['SHL', left], ['SHR', right], ['ROL', rol], ['ROR', ror]] as const) {
       load(`MOVI C, value\nLOAD A, C\nMOVI C, count\nLOAD B, C\n${op} A, B\nJMP end\nvalue: @asm:data 0x80000001\ncount: @asm:data ${count}\nend: NOP`);
       for (let i = 0; i < 5; i++) assert.equal(cpu.step(), 1);
       assert.equal(cpu.register_a() >>> 0, expected >>> 0, `${op} ${count}`);

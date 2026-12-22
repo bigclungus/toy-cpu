@@ -1,9 +1,9 @@
-const { test, before } = require('node:test');
-const assert = require('node:assert/strict');
-let assemble;
-before(async () => { ({ assemble } = await import('./assembler.mjs')); });
-const encode = (op, dst, operand) => (op | (dst << 8) | (operand << (op >= 9 && op <= 11 || op === 15 ? 8 : 10))) >>> 0;
-const parse = (source, addresses = []) => assemble(source, encode, addresses).words;
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { assemble, type LineAddresses } from './assembler.js';
+import type { Cpu } from './cpu.js';
+const encode: Cpu['encode'] = (op, dst, operand) => (op | (dst << 8) | (operand << (op >= 9 && op <= 11 || op === 15 ? 8 : 10))) >>> 0;
+const parse = (source: string, addresses: LineAddresses = []) => assemble(source, encode, addresses).words;
 
 test('numeric literals and address forms, with bounds', () => {
   assert.deepEqual(parse('#0B10\n@asm:data 0XfF\nmovi a, 0b0011\njmp 0x10'), [0, 0, 255, 2 | (3 << 10), 9 | (16 << 8)]);
@@ -23,7 +23,7 @@ test('labels, aliases and case insensitive references', () => {
 });
 
 test('data strings and characters expand with quote-aware commas and comments', () => {
-  const addresses = [];
+  const addresses: LineAddresses = [];
   assert.deepEqual(parse('@asm:data "a, b; c", \'"\', ";", \'\\\', end ; ignored\nend: movi a, \';\'', addresses), [97,44,32,98,59,32,99,34,59,92,11, 2 | (59 << 10)]);
   assert.deepEqual(addresses[0], {start: 0, end: 10});
   assert.deepEqual(addresses[1], {start: 11, end: 11});
@@ -44,7 +44,7 @@ test('device definitions, forward aliases, cycles, collisions and limits', () =>
 });
 
 test('multiword end of memory and address gutter', () => {
-  const addresses = [];
+  const addresses: LineAddresses = [];
   assert.equal(parse('#32766\n@asm:data "ab"', addresses).length, 32768);
   assert.deepEqual(addresses[1], {start:32766, end:32767});
   assert.throws(() => parse('#32767\n@asm:data "ab"'), /Line 2/);

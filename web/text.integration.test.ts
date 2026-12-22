@@ -1,13 +1,13 @@
+import { instantiateCpu } from './cpu.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { assemble } from './assembler.mjs';
+import { assemble } from './assembler.js';
 
-const bytes = await readFile(new URL('./target/wasm32-unknown-unknown/release/toy_cpu_web.wasm', import.meta.url));
-const { instance } = await WebAssembly.instantiate(bytes);
-const cpu = instance.exports;
+const bytes = await readFile(new URL('./toy_cpu_web.wasm', import.meta.url));
+const cpu = await instantiateCpu(bytes);
 const kinds = { lamp: 1, switch: 2, textout: 3, textin: 4 };
-function load(source) {
+function load(source: string) {
   const p = assemble(source, cpu.encode);
   cpu.reset();
   if (p.stackEnabled) assert.equal(cpu.enable_stack(), 1);
@@ -18,7 +18,7 @@ function load(source) {
   }
   return p;
 }
-function send(address, char) {
+function send(address: number, char: string) {
   cpu.text_stage_clear();
   assert.equal(cpu.text_stage_push(char.charCodeAt(0)), 1);
   return cpu.text_submit(address);

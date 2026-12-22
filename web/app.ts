@@ -1,30 +1,49 @@
-import { assemble } from './assembler.mjs?v=20261222-interrupts';
-import { programStorage } from './program-storage.mjs?v=20261222-interrupts';
+import { assemble, type Device, type LineAddresses } from './assembler.js';
+import { programStorage } from './program-storage.js';
+import { instantiateCpu, type Cpu } from './cpu.js';
 
-const $ = id => document.getElementById(id);
-const editor = $('program');
+function $(id: string): HTMLElement {
+  const element = document.getElementById(id);
+  if (!element) throw new Error(`Missing #${id}`);
+  return element;
+}
+
+function field<K extends keyof HTMLElementTagNameMap>(id: string, tag: K): HTMLElementTagNameMap[K] {
+  const element = $(id);
+  if (element.localName !== tag) throw new Error(`Expected ${tag} for #${id}`);
+  return element as HTMLElementTagNameMap[K];
+}
+
+const editor = field('program', 'textarea');
+const slotSelect = field('program-slot', 'select');
+const saveSlot = field('save-slot', 'button');
+const loadSlot = field('load-slot', 'button');
+loadSlot.disabled = true; // Opening a slot triggers assembly, which needs the WASM encoder.
 const status = $('status');
-const load = $('load');
-const step = $('step');
-const run = $('run');
-const stop = $('stop');
-const address = $('address');
-let cpu;
+const load = field('load', 'button');
+const step = field('step', 'button');
+const run = field('run', 'button');
+const stop = field('stop', 'button');
+const address = field('address', 'input');
+let cpu: Cpu;
 let length = 0;
 let ready = false;
 let running = false;
 let loaded = false;
-let lineAddresses = [];
-let devices = [];
-let deviceRows = [];
+let lineAddresses: LineAddresses = [];
+let devices: Device[] = [];
+let refreshDevices: Array<() => void> = [];
+const editorShell = document.querySelector<HTMLElement>('.editor-shell');
+if (!editorShell) throw new Error('Missing editor shell');
+const editorStyle = editorShell.style;
 const gutter = $('gutter');
 const highlights = $('highlights');
 
 function updateLines() {
   const current = loaded && cpu ? cpu.pc() >>> 0 : null;
   const rows = editor.value.split(/\r?\n/);
-  const width = lineAddresses.reduce((max, range) => Math.max(max, range.start === range.end ? String(range.start).length : `${range.start}–${range.end}`.length), 5);
-  document.querySelector('.editor-shell').style.setProperty('--gutter-width', `calc(${width}ch + 0.5rem)`);
+  const width = lineAddresses.reduce((max, range) => !range ? max : Math.max(max, range.start === range.end ? String(range.start).length : `${range.start}–${range.end}`.length), 5);
+  editorStyle.setProperty('--gutter-width', `calc(${width}ch + 0.5rem)`);
   gutter.replaceChildren();
   highlights.replaceChildren();
   for (let i = 0; i < rows.length; i++) {
@@ -46,7 +65,7 @@ function syncScroll() {
   highlights.style.transform = `translateY(${-editor.scrollTop}px)`;
 }
 
-function disassemble(word) {
+function disassemble(word: number) {
   if (!cpu.valid_instruction(word)) return 'Invalid instruction';
   const opcode = word & 0xff;
   if (opcode === 1) return 'NOP';
@@ -60,12 +79,13 @@ function disassemble(word) {
   if (opcode === 16 || opcode === 17) return `MOVI ${opcode === 16 ? 'PC' : 'SP'}, ${word >>> 10}`;
   const dst = names[((word >>> 8) & 3) | (opcode === 2 ? 0 : (((word >>> 12) & 1) << 2))];
   const operand = opcode === 2 ? word >>> 10 : names[((word >>> 10) & 3) | (((word >>> 13) & 1) << 2)];
-  return `${({3:'MOV', 4:'ADD', 5:'SUB', 6:'LOAD', 7:'STORE', 8:'CMP', 12:'AND', 13:'OR', 14:'XOR', 22:'MUL', 23:'DIV', 24:'SHL', 25:'SHR', 26:'ROL', 27:'ROR'})[opcode] ?? 'MOVI'} ${dst}, ${operand}`;
+  const namesByOpcode: Record<number, string> = {3:'MOV', 4:'ADD', 5:'SUB', 6:'LOAD', 7:'STORE', 8:'CMP', 12:'AND', 13:'OR', 14:'XOR', 22:'MUL', 23:'DIV', 24:'SHL', 25:'SHR', 26:'ROL', 27:'ROR'};
+  return `${namesByOpcode[opcode] ?? 'MOVI'} ${dst}, ${operand}`;
 }
 
-function render(message) {
-  for (const name of ['s', 'a', 'b', 'c', 'sp']) $(name).textContent = cpu[`register_${name}`]() >>> 0;
-  $('pc').textContent = cpu.pc() >>> 0;
+function render(message: string) {
+  for (const name of ['s', 'a', 'b', 'c', 'sp'] as const) $(name).textContent = String(cpu[`register_${name}`]() >>> 0);
+  $('pc').textContent = String(cpu.pc() >>> 0);
   const addr = address.value;
   const n = Number(addr);
   if (addr !== '' && Number.isInteger(n) && n >= 0 && n < 32768) {
@@ -84,25 +104,11 @@ function render(message) {
   } else {
     $('memory').textContent = 'Enter a valid word address (0 to 32767).';
   }
-  for (const { device, control, display, notice } of deviceRows) {
-    if (device.kind === 'lamp') {
-      const on = cpu.device_state(device.address) === 1;
-      control.setAttribute('aria-label', `${device.name}: ${on ? 'on' : 'off'}`);
-      control.classList.toggle('on', on);
-    } else if (device.kind === 'switch') {
-      control.checked = cpu.device_state(device.address) === 1;
-    } else if (device.kind === 'textout') {
-      let text = '';
-      for (let i = 0; i < device.width; i++) text += String.fromCharCode(cpu.text_byte(device.address + i, 0) || 32);
-      if (display.textContent !== text) display.textContent = text;
-    } else {
-      display.textContent = cpu.text_length(device.address) ? 'One character waiting' : 'Ready';
-    }
-  }
+  for (const refresh of refreshDevices) refresh();
   status.textContent = message;
   updateLines();
   load.disabled = running;
-  $('save-slot').disabled = $('load-slot').disabled = $('program-slot').disabled = running;
+  saveSlot.disabled = loadSlot.disabled = slotSelect.disabled = running;
   step.disabled = run.disabled = !ready || running || (cpu.pc() >>> 0) >= length;
   stop.disabled = !running;
   editor.disabled = running;
@@ -111,7 +117,7 @@ function render(message) {
 function buildDevices() {
   const container = $('devices');
   container.replaceChildren();
-  deviceRows = [];
+  refreshDevices = [];
   if (!devices.length) {
     container.textContent = 'No I/O devices declared.';
     return;
@@ -123,15 +129,19 @@ function buildDevices() {
     label.className = 'device-label';
     label.textContent = `${device.name} · ${device.kind} · ${device.address}`;
     row.append(label);
-    let control, display, notice;
     if (device.kind === 'lamp') {
-      control = document.createElement('output');
+      const control = document.createElement('output');
       control.className = 'indicator';
       row.append(control);
+      refreshDevices.push(() => {
+        const on = cpu.device_state(device.address) === 1;
+        control.setAttribute('aria-label', `${device.name}: ${on ? 'on' : 'off'}`);
+        control.classList.toggle('on', on);
+      });
     } else if (device.kind === 'switch') {
       const housing = document.createElement('label');
       housing.className = 'toggle-housing';
-      control = document.createElement('input');
+      const control = document.createElement('input');
       control.type = 'checkbox';
       control.setAttribute('aria-label', `${device.name} switch`);
       const lever = document.createElement('span');
@@ -143,17 +153,25 @@ function buildDevices() {
       });
       housing.append(control, lever);
       row.append(housing);
+      refreshDevices.push(() => {
+        control.checked = cpu.device_state(device.address) === 1;
+      });
     } else if (device.kind === 'textout') {
-      display = document.createElement('pre');
+      const display = document.createElement('pre');
       display.className = 'crt-screen crt-output';
       display.setAttribute('aria-label', `${device.name} text output`);
-      notice = document.createElement('div');
+      const notice = document.createElement('div');
       notice.className = 'device-notice';
       row.append(display, notice);
+      refreshDevices.push(() => {
+        let text = '';
+        for (let i = 0; i < device.width; i++) text += String.fromCharCode(cpu.text_byte(device.address + i, 0) || 32);
+        if (display.textContent !== text) display.textContent = text;
+      });
     } else {
       const form = document.createElement('form');
       form.className = 'crt-input';
-      control = document.createElement('input');
+      const control = document.createElement('input');
       control.type = 'text';
       control.className = 'crt-screen';
       control.autocomplete = 'off';
@@ -162,9 +180,9 @@ function buildDevices() {
       const send = document.createElement('button');
       send.type = 'submit';
       send.textContent = 'Send character (empty = Enter)';
-      display = document.createElement('div');
+      const display = document.createElement('div');
       display.className = 'device-notice';
-      notice = document.createElement('div');
+      const notice = document.createElement('div');
       notice.className = 'device-notice';
       notice.setAttribute('role', 'status');
       form.addEventListener('submit', event => {
@@ -180,15 +198,17 @@ function buildDevices() {
       });
       form.append(control, send);
       row.append(form, display, notice);
+      refreshDevices.push(() => {
+        display.textContent = cpu.text_length(device.address) ? 'One character waiting' : 'Ready';
+      });
     }
     container.append(row);
-    deviceRows.push({ device, control, display, notice });
   }
 }
 
 function loadProgram() {
   try {
-    const addresses = [];
+    const addresses: LineAddresses = [];
     const assembled = assemble(editor.value, cpu.encode, addresses);
     const { words } = assembled;
     lineAddresses = addresses;
@@ -214,7 +234,7 @@ function loadProgram() {
     loaded = false;
     devices = [];
     buildDevices();
-    render(error.message);
+    render(error instanceof Error ? error.message : String(error));
   }
 }
 
@@ -225,32 +245,32 @@ function executeOne() {
   if (result === 4) { running = false; return 'Arithmetic overflow or underflow. S bit 1 set; step or run to resume.'; }
   if (result === 10) { ready = false; return 'Division by zero. CPU state unchanged.'; }
   if (result === 11) { ready = false; return 'IRET outside an interrupt handler.'; }
-  const stackErrors = { 5: 'Stack is not enabled.', 6: 'Stack overflow.', 7: 'Stack underflow.', 8: 'Invalid stack pointer.', 9: 'Invalid return address.' };
+  const stackErrors: Partial<Record<number, string>> = { 5: 'Stack is not enabled.', 6: 'Stack overflow.', 7: 'Stack underflow.', 8: 'Invalid stack pointer.', 9: 'Invalid return address.' };
   if (stackErrors[result]) { ready = false; return stackErrors[result]; }
   if (result === 0 || (cpu.pc() >>> 0) >= length) return 'Program finished.';
   return 'Stepped one instruction.';
 }
 
-let storage;
+let storage: ReturnType<typeof programStorage> | undefined;
 try {
   storage = programStorage(window.localStorage);
   const draft = storage.draft();
   if (draft !== null) editor.value = draft;
 } catch (_) { $('storage-status').textContent = 'Browser storage is unavailable.'; }
-$('save-slot').addEventListener('click', () => {
+saveSlot.addEventListener('click', () => {
   try {
     if (!storage) throw new Error();
-    const slot = Number($('program-slot').value);
+    const slot = Number(slotSelect.value);
     const old = storage.read(slot);
     if (old !== null && old !== editor.value && !confirm(`Overwrite program slot ${slot}?`)) return;
     storage.save(slot, editor.value);
     $('storage-status').textContent = `Saved to slot ${slot}.`;
   } catch (_) { $('storage-status').textContent = 'Could not save to browser storage.'; }
 });
-$('load-slot').addEventListener('click', () => {
+loadSlot.addEventListener('click', () => {
   try {
     if (!storage) throw new Error();
-    const slot = Number($('program-slot').value), text = storage.read(slot);
+    const slot = Number(slotSelect.value), text = storage.read(slot);
     if (text === null) { $('storage-status').textContent = `Slot ${slot} is empty.`; return; }
     if (text !== editor.value && !confirm(`Replace the working program with slot ${slot}?`)) return;
     editor.value = text;
@@ -258,13 +278,15 @@ $('load-slot').addEventListener('click', () => {
     $('storage-status').textContent = `Opened slot ${slot}. Load / reset to execute.`;
   } catch (_) { $('storage-status').textContent = 'Could not read browser storage.'; }
 });
-const tabs = [...document.querySelectorAll('[role="tab"]')];
-function selectTab(tab) {
+const tabs = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+function selectTab(tab: HTMLButtonElement) {
   for (const item of tabs) {
     const selected = item === tab;
     item.setAttribute('aria-selected', String(selected));
     item.tabIndex = selected ? 0 : -1;
-    $(item.getAttribute('aria-controls')).hidden = !selected;
+    const panel = item.getAttribute('aria-controls');
+    if (!panel) throw new Error('Reference tab missing aria-controls');
+    $(panel).hidden = !selected;
   }
 }
 for (const tab of tabs) {
@@ -290,7 +312,7 @@ editor.addEventListener('input', () => {
   render('Program changed. Load it before executing.');
 });
 editor.addEventListener('scroll', syncScroll);
-address.addEventListener('input', () => render(status.textContent));
+address.addEventListener('input', () => { if (cpu) render(status.textContent); });
 step.addEventListener('click', () => render(executeOne()));
 stop.addEventListener('click', () => { running = false; render('Stopped.'); });
 run.addEventListener('click', () => {
@@ -313,9 +335,8 @@ try {
   wasmUrl.search = new URL(import.meta.url).search;
   const response = await fetch(wasmUrl);
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const wasm = await WebAssembly.instantiate(await response.arrayBuffer());
-  cpu = wasm.instance.exports;
+  cpu = await instantiateCpu(await response.arrayBuffer());
   loadProgram();
 } catch (error) {
-  status.textContent = `Could not load the CPU: ${error.message}. Build the WebAssembly file and serve this directory over HTTP.`;
+  status.textContent = `Could not load the CPU: ${error instanceof Error ? error.message : String(error)}. Build the WebAssembly file and serve this directory over HTTP.`;
 }
