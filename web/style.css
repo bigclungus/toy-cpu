@@ -61,7 +61,44 @@ code { font-family: monospace; }
 table { width: 100%; border-collapse: collapse; }
 th, td { padding: 0.45rem; border: 1px solid #64748b; text-align: left; vertical-align: top; }
 #status { min-height: 1.5em; }
-@media (max-width: 40rem) {
-  main { overflow-x: auto; }
-  .layout { min-width: 37.5rem; }
+
+/* Narrow screens and touch devices. Keep source lines aligned with the gutter. */
+@media (max-width: 40rem), (pointer: coarse) and (max-width: 58rem) {
+  main { padding: .75rem; }
+  .page-header { justify-content: space-between; align-items: center; gap: .25rem; }
+  .page-header a { color: #abcfff; padding-block: .5rem; }
+  .layout { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+  h2, h3 { margin: 1rem 0 .6rem; font-size: 1.1rem; }
+  #program { height: clamp(10rem, 38svh, 21rem); min-height: 10rem; }
+  .editor-shell { font-size: .8125rem; }
+  #gutter { font-size: .8125rem; line-height: 1.5rem; }
+
+  button, select, #address { min-height: 44px; min-width: 0; font-size: 1rem; }
+  .buttons { display: grid; grid-template-columns: 1.7fr repeat(3, 1fr); gap: .375rem; margin: .5rem 0; }
+  .buttons button { padding: .25rem; font-size: .875rem; line-height: 1.2; }
+  .storage-controls { grid-template-columns: auto 3rem 1fr 1fr; font-size: .875rem; }
+  .storage-controls label { width: 4.5em; line-height: 1.2; }
+  #status, #storage-status, #memory { margin: .625rem 0; overflow-wrap: anywhere; }
+  .cpu-state { display: grid; grid-template-columns: repeat(3, 1fr); gap: .6rem .25rem; padding: .625rem; margin: 0; }
+  .cpu-state > div { flex-direction: column; gap: 0; text-align: center; }
+  .cpu-state dt { font-size: .8rem; color: #aebbd0; font-weight: 600; }
+  .cpu-state dt::after { content: none; }
+  .cpu-state dd { font: clamp(.75rem, 4vw, 1rem)/1.5 monospace; }
+  #devices { gap: .5rem; }
+  .device { max-width: 100%; }
+  .device-switch, .device-lamp { flex: 1 1 40%; min-width: 0; }
+  .crt-input input { width: 4rem; flex: none; text-align: center; }
+  .crt-input button { flex: 1; }
+  #address { width: 5.5rem; }
+
+  .layout aside { position: static; max-height: none; overflow: visible; padding: 0 .625rem .5rem; }
+  .reference-tabs { flex-wrap: nowrap; gap: .375rem; }
+  .reference-tabs button { flex: 1 0 auto; padding: .25rem; }
+  /* Stack each definition while retaining the column headings for screen readers. */
+  .reference, .reference tbody { display: block; }
+  .reference thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .reference tbody tr { display: grid; gap: .25rem; padding: .75rem 0; border-top: 1px solid #64748b; }
+  .reference th, .reference td { border: 0; padding: 0; overflow-wrap: anywhere; font-size: .9375rem; }
+  .reference th { color: #abcfff; }
+  .reference td:not(:last-child) { color: #c4d2e5; }
 }
