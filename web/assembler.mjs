@@ -1,5 +1,5 @@
 // Preprocess source into positioned statements, resolve aliases, then encode words.
-const ops = { NOP: 1, MOVI: 2, MOV: 3, ADD: 4, SUB: 5, LOAD: 6, STORE: 7, CMP: 8, JMP: 9, JE: 10, JNE: 11, AND: 12, OR: 13, XOR: 14, JO: 15, PUSH: 18, POP: 19, CALL: 20, RET: 21 };
+const ops = { NOP: 1, MOVI: 2, MOV: 3, ADD: 4, SUB: 5, LOAD: 6, STORE: 7, CMP: 8, JMP: 9, JE: 10, JNE: 11, AND: 12, OR: 13, XOR: 14, JO: 15, PUSH: 18, POP: 19, CALL: 20, RET: 21, MUL: 22, DIV: 23, SHL: 24, SHR: 25, ROL: 26, ROR: 27 };
 const registers = { A: 0, B: 1, C: 2, S: 3, PC: 4, SP: 5 };
 const identifier = /^[a-z_][a-z0-9_]*$/i;
 

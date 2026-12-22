@@ -110,6 +110,8 @@ pub enum InstructionExecutionError {
     StackUnderflow,
     InvalidStackPointer(Word),
     InvalidReturnAddress(Word),
+    /// Division by zero leaves the CPU state unchanged.
+    DivisionByZero,
     /// The operation did not write its destination. The supplied state has the
     /// overflow flag set and PC advanced, allowing a debugger to resume at JO.
     ArithmeticOverflow(Box<Cpu>),

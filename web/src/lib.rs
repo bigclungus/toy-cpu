@@ -1,6 +1,6 @@
 //! WebAssembly execution session around the CPU library.
 use std::cell::RefCell;
-use toy_cpu::{Device, Add, And, Or, Xor, Compare, Cpu, EncodedInstruction, Instruction, InstructionExecutionError, Jump, JumpCondition, Load, Move, MoveImmediate, Register, Store, Subtract, Push, Pop, Call, Word, MEMORY_WORDS, STACK_BOTTOM};
+use toy_cpu::{Device, Add, And, Or, Xor, Compare, Cpu, Divide, EncodedInstruction, Instruction, InstructionExecutionError, Jump, JumpCondition, Load, Move, MoveImmediate, Multiply, Register, RotateLeft, RotateRight, ShiftLeft, ShiftRight, Store, Subtract, Push, Pop, Call, Word, MEMORY_WORDS, STACK_BOTTOM};
 
 #[derive(Default)]
 struct Session {
@@ -30,6 +30,7 @@ impl Session {
             Err(InstructionExecutionError::StackUnderflow) => 7,
             Err(InstructionExecutionError::InvalidStackPointer(_)) => 8,
             Err(InstructionExecutionError::InvalidReturnAddress(_)) => 9,
+            Err(InstructionExecutionError::DivisionByZero) => 10,
         }
     }
 }
@@ -43,7 +44,7 @@ fn encode_instruction(op: u32, dst: u32, operand: u32) -> Word {
     let instruction = match op {
         1 if dst == 0 && operand == 0 => EncodedInstruction::Nop,
         2 => match register(dst) { Some(dst) => EncodedInstruction::MoveImmediate(MoveImmediate { dst, value: operand }), None => return 0 },
-        3..=8 | 12..=14 => {
+        3..=8 | 12..=14 | 22..=27 => {
             let (Some(dst), Some(src)) = (register(dst), register(operand)) else { return 0; };
             match op {
                 3 => EncodedInstruction::Move(Move { dst, src }),
@@ -55,6 +56,12 @@ fn encode_instruction(op: u32, dst: u32, operand: u32) -> Word {
                 12 => EncodedInstruction::And(And { dst, src }),
                 13 => EncodedInstruction::Or(Or { dst, src }),
                 14 => EncodedInstruction::Xor(Xor { dst, src }),
+                22 => EncodedInstruction::Multiply(Multiply { dst, src }),
+                23 => EncodedInstruction::Divide(Divide { dst, src }),
+                24 => EncodedInstruction::ShiftLeft(ShiftLeft { dst, src }),
+                25 => EncodedInstruction::ShiftRight(ShiftRight { dst, src }),
+                26 => EncodedInstruction::RotateLeft(RotateLeft { dst, src }),
+                27 => EncodedInstruction::RotateRight(RotateRight { dst, src }),
                 _ => unreachable!(),
             }
         }

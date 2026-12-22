@@ -1,4 +1,4 @@
-import { assemble } from './assembler.mjs?v=20261221-stack';
+import { assemble } from './assembler.mjs?v=20261222-math';
 
 const $ = id => document.getElementById(id);
 const editor = $('program');
@@ -58,7 +58,7 @@ function disassemble(word) {
   if (opcode === 16 || opcode === 17) return `MOVI ${opcode === 16 ? 'PC' : 'SP'}, ${word >>> 10}`;
   const dst = names[((word >>> 8) & 3) | (opcode === 2 ? 0 : (((word >>> 12) & 1) << 2))];
   const operand = opcode === 2 ? word >>> 10 : names[((word >>> 10) & 3) | (((word >>> 13) & 1) << 2)];
-  return `${['', 'NOP', 'MOVI', 'MOV', 'ADD', 'SUB', 'LOAD', 'STORE', 'CMP', 'JMP', 'JE', 'JNE', 'AND', 'OR', 'XOR'][opcode]} ${dst}, ${operand}`;
+  return `${({3:'MOV', 4:'ADD', 5:'SUB', 6:'LOAD', 7:'STORE', 8:'CMP', 12:'AND', 13:'OR', 14:'XOR', 22:'MUL', 23:'DIV', 24:'SHL', 25:'SHR', 26:'ROL', 27:'ROR'})[opcode] ?? 'MOVI'} ${dst}, ${operand}`;
 }
 
 function render(message) {
@@ -156,6 +156,7 @@ function executeOne() {
   if (result === 2) { ready = false; return 'Invalid instruction in memory.'; }
   if (result === 3) { ready = false; return 'Memory access fault (out of range or invalid device access).'; }
   if (result === 4) { running = false; return 'Arithmetic overflow or underflow. S bit 1 set; step or run to resume.'; }
+  if (result === 10) { ready = false; return 'Division by zero. CPU state unchanged.'; }
   const stackErrors = { 5: 'Stack is not enabled.', 6: 'Stack overflow.', 7: 'Stack underflow.', 8: 'Invalid stack pointer.', 9: 'Invalid return address.' };
   if (stackErrors[result]) { ready = false; return stackErrors[result]; }
   if (result === 0 || (cpu.pc() >>> 0) >= length) return 'Program finished.';

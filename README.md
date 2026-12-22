@@ -11,6 +11,12 @@ A minimal Rust CPU with registers `S`, `A`, `B`, `C`, an instruction pointer, an
 | `MOV` | `MOV reg, reg` | Copy the second register to the first. |
 | `ADD` | `ADD reg, reg` | Checked unsigned addition into the first register; fault on overflow. |
 | `SUB` | `SUB reg, reg` | Subtract the second register from the first; fault on unsigned underflow. |
+| `MUL` | `MUL reg, reg` | Checked unsigned multiplication into the first register; fault on overflow. |
+| `DIV` | `DIV reg, reg` | Unsigned integer division into the first register, discarding the remainder; division by zero faults without changing state. |
+| `SHL` | `SHL reg, reg` | Logical left shift of the first register by the second; discarded bits are lost, counts of 32 or more yield 0. |
+| `SHR` | `SHR reg, reg` | Logical right shift of the first register by the second, filling with zeros; counts of 32 or more yield 0. |
+| `ROL` | `ROL reg, reg` | Rotate the first register left by the second modulo 32. |
+| `ROR` | `ROR reg, reg` | Rotate the first register right by the second modulo 32. |
 | `AND` | `AND reg, reg` | Bitwise AND the registers, storing the result in the first. |
 | `OR` | `OR reg, reg` | Bitwise OR the registers, storing the result in the first. |
 | `XOR` | `XOR reg, reg` | Bitwise XOR the registers, storing the result in the first. |
@@ -53,4 +59,4 @@ A minimal Rust CPU with registers `S`, `A`, `B`, `C`, an instruction pointer, an
 | SP / stack | SP starts at 32768 with a stack, otherwise 0. Stack operations require the directive and validate SP between 31744 and 32768: push at 31744 overflows, pop at 32768 underflows. Faults leave state unchanged. They preserve flags except POP S. Ordinary memory operations can overwrite stack words. Devices, explicit code and data cannot occupy the reserved range. |
 | Memory / PC | 32,768 32-bit word addresses shared by program and data; stores can overwrite code. Ordinary instructions write their result then advance PC by one, including when writing PC. Jumps, CALL and RET set PC directly. Invalid memory access or instruction encoding stops without advancing PC. Zero is not a valid instruction. |
 | Load / Step / Run | Load resets the CPU and loads the program; editing requires loading again. Step executes one instruction. Run stops on an error or when PC reaches or passes the end of the loaded program. There is no halt instruction. |
-| Arithmetic fault / S bit 1 | ADD overflow or SUB underflow stops execution, sets S bit 1, leaves the destination otherwise unchanged, and advances PC. If S is the destination, its flag bit still changes. Step or Run resumes at the next instruction. Successful ADD/SUB clear bit 1, including when S is the destination; other instructions preserve it unless they write S. |
+| Arithmetic fault / S bit 1 | ADD or MUL overflow or SUB underflow stops execution, sets S bit 1, leaves the destination otherwise unchanged, and advances PC. If S is the destination, its flag bit still changes. Step or Run resumes at the next instruction. Successful ADD, SUB, MUL and DIV clear bit 1, including when S is the destination. Division by zero stops without changing state, including PC and flags. Other instructions, including shifts and rotates, preserve bit 1 unless they write S. |

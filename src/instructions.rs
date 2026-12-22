@@ -86,8 +86,13 @@ binary_instruction!(Move, |_: Word, src: Word| src);
 binary_instruction!(And, |dst: Word, src: Word| dst & src);
 binary_instruction!(Or, |dst: Word, src: Word| dst | src);
 binary_instruction!(Xor, |dst: Word, src: Word| dst ^ src);
+// Logical shifts discard bits; counts >= 32 yield zero. Rotates use count modulo 32.
+binary_instruction!(ShiftLeft, |dst: Word, src: Word| dst.checked_shl(src).unwrap_or(0));
+binary_instruction!(ShiftRight, |dst: Word, src: Word| dst.checked_shr(src).unwrap_or(0));
+binary_instruction!(RotateLeft, |dst: Word, src: Word| dst.rotate_left(src));
+binary_instruction!(RotateRight, |dst: Word, src: Word| dst.rotate_right(src));
 
-/// Bit 1 of S records unsigned ADD overflow or SUB underflow.
+/// Bit 1 of S records unsigned arithmetic overflow or underflow.
 pub const OVERFLOW_FLAG: Word = 2;
 
 macro_rules! checked_arithmetic {
@@ -118,6 +123,22 @@ macro_rules! checked_arithmetic {
 }
 checked_arithmetic!(Add, checked_add);
 checked_arithmetic!(Subtract, checked_sub);
+checked_arithmetic!(Multiply, checked_mul);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Divide { pub dst: Register, pub src: Register }
+impl Instruction for Divide {
+    fn execute(&self, cpu: &Cpu) -> Result<Cpu, InstructionExecutionError> {
+        let divisor = self.src.read(cpu);
+        if divisor == 0 { return Err(InstructionExecutionError::DivisionByZero); }
+        let value = self.dst.read(cpu) / divisor;
+        let mut next = cpu.clone();
+        self.dst.write(&mut next, value);
+        next.s &= !OVERFLOW_FLAG;
+        advance(&mut next);
+        Ok(next)
+    }
+}
 
 /// Load a word from the address held in `src` into `dst`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -261,6 +282,12 @@ pub enum EncodedInstruction {
     Move(Move),
     Add(Add),
     Subtract(Subtract),
+    Multiply(Multiply),
+    Divide(Divide),
+    ShiftLeft(ShiftLeft),
+    ShiftRight(ShiftRight),
+    RotateLeft(RotateLeft),
+    RotateRight(RotateRight),
     Load(Load),
     Store(Store),
     Compare(Compare),
@@ -305,6 +332,12 @@ impl EncodedInstruction {
             Self::Move(i) => binary(3, i.dst, i.src),
             Self::Add(i) => binary(4, i.dst, i.src),
             Self::Subtract(i) => binary(5, i.dst, i.src),
+            Self::Multiply(i) => binary(22, i.dst, i.src),
+            Self::Divide(i) => binary(23, i.dst, i.src),
+            Self::ShiftLeft(i) => binary(24, i.dst, i.src),
+            Self::ShiftRight(i) => binary(25, i.dst, i.src),
+            Self::RotateLeft(i) => binary(26, i.dst, i.src),
+            Self::RotateRight(i) => binary(27, i.dst, i.src),
             Self::Load(i) => binary(6, i.dst, i.src),
             Self::Store(i) => binary(7, i.dst, i.src),
             Self::Compare(i) => binary(8, i.dst, i.src),
@@ -361,7 +394,7 @@ impl EncodedInstruction {
             let condition = match opcode { 9 => JumpCondition::Always, 10 => JumpCondition::Equal, 11 => JumpCondition::NotEqual, 15 => JumpCondition::Overflow, _ => unreachable!() };
             return Ok(Self::Jump(Jump { target, condition }));
         }
-        if !(2..=8).contains(&opcode) && !(12..=14).contains(&opcode) {
+        if !(2..=8).contains(&opcode) && !(12..=14).contains(&opcode) && !(22..=27).contains(&opcode) {
             return Err(DecodeError::UnknownOpcode);
         }
         if opcode != 2 && word >> 14 != 0 {
@@ -385,6 +418,12 @@ impl EncodedInstruction {
             12 => Self::And(And { dst, src }),
             13 => Self::Or(Or { dst, src }),
             14 => Self::Xor(Xor { dst, src }),
+            22 => Self::Multiply(Multiply { dst, src }),
+            23 => Self::Divide(Divide { dst, src }),
+            24 => Self::ShiftLeft(ShiftLeft { dst, src }),
+            25 => Self::ShiftRight(ShiftRight { dst, src }),
+            26 => Self::RotateLeft(RotateLeft { dst, src }),
+            27 => Self::RotateRight(RotateRight { dst, src }),
             _ => unreachable!(),
         })
     }
@@ -397,6 +436,12 @@ impl Instruction for EncodedInstruction {
             Self::Move(i) => i.execute(cpu),
             Self::Add(i) => i.execute(cpu),
             Self::Subtract(i) => i.execute(cpu),
+            Self::Multiply(i) => i.execute(cpu),
+            Self::Divide(i) => i.execute(cpu),
+            Self::ShiftLeft(i) => i.execute(cpu),
+            Self::ShiftRight(i) => i.execute(cpu),
+            Self::RotateLeft(i) => i.execute(cpu),
+            Self::RotateRight(i) => i.execute(cpu),
             Self::Load(i) => i.execute(cpu),
             Self::Store(i) => i.execute(cpu),
             Self::Compare(i) => i.execute(cpu),
