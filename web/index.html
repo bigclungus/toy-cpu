@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Toy CPU</title>
-  <link rel="stylesheet" href="style.css?v=20261221-stack">
+  <link rel="stylesheet" href="style.css?v=20261222-textio">
 </head>
 <body>
   <main>
@@ -102,6 +102,8 @@ STORE A, C    ; 11: memory[100] = 15</textarea>
               <tr><th scope="row"><code>@asm:data</code></th><td><code>@asm:data value, ...</code></td><td>Emit one or more sequential words from numbers, labels, ASCII characters or strings. A string emits one word per character, without a terminator. <code>WORD</code> is not supported.</td></tr>
               <tr><th scope="row"><code>@io:lamp</code></th><td><code>@io:lamp name, device_addr</code></td><td>Declare a named write-only lamp. Writing 0 turns it off; any other value turns it on. Reading it faults without advancing PC.</td></tr>
               <tr><th scope="row"><code>@io:switch</code></th><td><code>@io:switch name, device_addr</code></td><td>Declare a named read-only switch. It reads 0 or 1 and can be toggled in the UI. Writing it faults without advancing PC.</td></tr>
+              <tr><th scope="row"><code>@io:textout</code></th><td><code>@io:textout name, device_addr</code></td><td>Write-only text display. Each store appends printable ASCII (32 to 126) or newline (10); other values and reads fault without changing state. Keeps the newest 4096 characters and indicates truncation.</td></tr>
+              <tr><th scope="row"><code>@io:textin</code></th><td><code>@io:textin name, device_addr</code></td><td>Read-only text input. Send queues a printable ASCII line and newline, up to 4096 characters total; a line that will not fit is rejected. Each load consumes one character, or returns 0 if empty. Writes fault.</td></tr>
             </tbody>
           </table>
         </div>
@@ -119,7 +121,7 @@ STORE A, C    ; 11: memory[100] = 15</textarea>
               <tr><th scope="row"><code>value</code></th><td>A <code>word32</code> number, label address, ASCII character literal, or string for <code>@asm:data</code>.</td></tr>
               <tr><th scope="row">Label / <code>name</code></th><td>Case-insensitive identifier matching <code>[a-zA-Z_][a-zA-Z0-9_]*</code>. Define <code>loop:</code> on its own or before a statement; it marks the current address, even before an address directive. Device names share this namespace. Jumps, <code>MOVI</code>, data and device addresses accept forward or backward labels. Duplicate or unknown labels are errors.</td></tr>
               <tr><th scope="row">Literals</th><td>Character literals like <code>'a'</code> contain exactly one ASCII character; strings like <code>"a, b; c"</code> are allowed only in <code>@asm:data</code>. Quotes protect commas and semicolons. No escapes; empty and non-ASCII literals are errors.</td></tr>
-              <tr><th scope="row"><code>device_addr</code></th><td>Number from 0 to 32767 or label alias, not <code>#number</code> or a character literal. Device declarations must precede code, labels and assembler directives. Cycles, duplicate device addresses, and explicit code or data at a device address are errors; zero-filled gaps are allowed. Each device occupies one word and resets to 0 on Load / reset. Instruction fetches obey device read rules.</td></tr>
+              <tr><th scope="row"><code>device_addr</code></th><td>Number from 0 to 32767 or label alias, not <code>#number</code> or a character literal. Device declarations must precede code, labels and assembler directives. Cycles, duplicate device addresses, and explicit code or data at a device address are errors; zero-filled gaps are allowed. Each device occupies one word; Load / reset clears device state and text buffers. Instruction fetches obey device read rules; failed instructions do not consume input.</td></tr>
               <tr><th scope="row">SP / stack</th><td>SP starts at 32768 with a stack, otherwise 0. Stack operations require the directive and validate SP between 31744 and 32768: push at 31744 overflows, pop at 32768 underflows. Faults leave state unchanged. They preserve flags except POP S. Ordinary memory operations can overwrite stack words. Devices, explicit code and data cannot occupy the reserved range.</td></tr>
               <tr><th scope="row">Memory / PC</th><td>32,768 32-bit word addresses shared by program and data; stores can overwrite code. Ordinary instructions write their result then advance PC by one, including when writing PC. Jumps, CALL and RET set PC directly. Invalid memory access or instruction encoding stops without advancing PC. Zero is not a valid instruction.</td></tr>
               <tr><th scope="row">Load / Step / Run</th><td>Load resets the CPU and loads the program; editing requires loading again. Step executes one instruction. Run stops on an error or when PC reaches or passes the end of the loaded program. There is no halt instruction.</td></tr>
@@ -130,6 +132,6 @@ STORE A, C    ; 11: memory[100] = 15</textarea>
       </aside>
     </div>
   </main>
-  <script type="module" src="app.js?v=20261222-math"></script>
+  <script type="module" src="app.js?v=20261222-textio"></script>
 </body>
 </html>

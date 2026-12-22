@@ -1,4 +1,4 @@
-import { assemble } from './assembler.mjs?v=20261222-math';
+import { assemble } from './assembler.mjs?v=20261222-textio';
 
 const $ = id => document.getElementById(id);
 const editor = $('program');
@@ -69,8 +69,13 @@ function render(message) {
   if (addr !== '' && Number.isInteger(n) && n >= 0 && n < 32768) {
     const device = devices.find(d => d.address === n);
     if (device) {
-      const state = cpu.device_state(n);
-      $('memory').textContent = `${device.kind} ${device.name} at ${n}: ${state ? 'on' : 'off'} (${device.kind === 'lamp' ? 'write-only' : 'read-only'})`;
+      if (device.kind === 'lamp' || device.kind === 'switch') {
+        const state = cpu.device_state(n);
+        $('memory').textContent = `${device.kind} ${device.name} at ${n}: ${state ? 'on' : 'off'} (${device.kind === 'lamp' ? 'write-only' : 'read-only'})`;
+      } else {
+        const count = cpu.text_length(n);
+        $('memory').textContent = `${device.kind} ${device.name} at ${n}: ${count} character(s) (${device.kind === 'textout' ? 'write-only' : 'read-only'}; inspection does not consume input)`;
+      }
     } else {
       const word = cpu.memory_read(n) >>> 0;
       $('memory').textContent = `Memory[${n}] = ${word} (${disassemble(word)})`;
@@ -78,12 +83,22 @@ function render(message) {
   } else {
     $('memory').textContent = 'Enter a valid word address (0 to 32767).';
   }
-  for (const { device, control } of deviceRows) {
-    const on = cpu.device_state(device.address) === 1;
+  for (const { device, control, display, notice } of deviceRows) {
     if (device.kind === 'lamp') {
-      control.textContent = on ? 'On' : 'Off';
+      const on = cpu.device_state(device.address) === 1;
+      control.setAttribute('aria-label', `${device.name}: ${on ? 'on' : 'off'}`);
       control.classList.toggle('on', on);
-    } else control.checked = on;
+    } else if (device.kind === 'switch') {
+      control.checked = cpu.device_state(device.address) === 1;
+    } else if (device.kind === 'textout') {
+      const count = cpu.text_length(device.address);
+      let text = '';
+      for (let i = 0; i < count; i++) text += String.fromCharCode(cpu.text_byte(device.address, i));
+      if (display.textContent !== text) { display.textContent = text; display.scrollTop = display.scrollHeight; }
+      notice.textContent = cpu.text_truncated(device.address) ? 'Older output discarded.' : '';
+    } else {
+      display.textContent = `${cpu.text_length(device.address)} / 4096 queued`;
+    }
   }
   status.textContent = message;
   updateLines();
@@ -103,22 +118,71 @@ function buildDevices() {
   }
   for (const device of devices) {
     const row = document.createElement('div');
-    row.className = 'device';
-    const label = document.createElement('label');
-    label.textContent = `${device.name} (${device.kind}, ${device.address}) `;
-    const control = document.createElement(device.kind === 'lamp' ? 'output' : 'input');
-    if (device.kind === 'lamp') control.className = 'lamp';
-    else {
+    row.className = `device device-${device.kind}`;
+    const label = document.createElement('div');
+    label.className = 'device-label';
+    label.textContent = `${device.name} · ${device.kind} · ${device.address}`;
+    row.append(label);
+    let control, display, notice;
+    if (device.kind === 'lamp') {
+      control = document.createElement('output');
+      control.className = 'indicator';
+      row.append(control);
+    } else if (device.kind === 'switch') {
+      const housing = document.createElement('label');
+      housing.className = 'toggle-housing';
+      control = document.createElement('input');
       control.type = 'checkbox';
+      control.setAttribute('aria-label', `${device.name} switch`);
+      const lever = document.createElement('span');
+      lever.className = 'toggle-lever';
+      lever.setAttribute('aria-hidden', 'true');
       control.addEventListener('change', () => {
         cpu.device_set_switch(device.address, Number(control.checked));
         render(status.textContent);
       });
+      housing.append(control, lever);
+      row.append(housing);
+    } else if (device.kind === 'textout') {
+      display = document.createElement('pre');
+      display.className = 'crt-screen crt-output';
+      display.setAttribute('aria-label', `${device.name} text output`);
+      notice = document.createElement('div');
+      notice.className = 'device-notice';
+      row.append(display, notice);
+    } else {
+      const form = document.createElement('form');
+      form.className = 'crt-input';
+      control = document.createElement('input');
+      control.type = 'text';
+      control.className = 'crt-screen';
+      control.autocomplete = 'off';
+      control.maxLength = 4095;
+      control.setAttribute('aria-label', `${device.name} input line`);
+      const send = document.createElement('button');
+      send.type = 'submit';
+      send.textContent = 'Send';
+      display = document.createElement('div');
+      display.className = 'device-notice';
+      notice = document.createElement('div');
+      notice.className = 'device-notice';
+      notice.setAttribute('role', 'status');
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        const line = control.value;
+        if (!/^[\x20-\x7e]*$/.test(line)) { notice.textContent = 'Printable ASCII only.'; return; }
+        cpu.text_stage_clear();
+        for (const char of line) if (!cpu.text_stage_push(char.charCodeAt(0))) { notice.textContent = 'Line too long.'; return; }
+        if (!cpu.text_submit(device.address)) { notice.textContent = 'Queue full. Line not sent.'; return; }
+        control.value = '';
+        notice.textContent = '';
+        render(status.textContent);
+      });
+      form.append(control, send);
+      row.append(form, display, notice);
     }
-    label.append(control);
-    row.append(label);
     container.append(row);
-    deviceRows.push({ device, control });
+    deviceRows.push({ device, control, display, notice });
   }
 }
 
@@ -134,7 +198,7 @@ function loadProgram() {
       if (!cpu.append(word)) throw new Error('Could not load program into memory.');
     }
     for (const device of assembled.devices) {
-      if (!cpu.device_add(device.address, device.kind === 'lamp' ? 1 : 2)) throw new Error('Could not map I/O device.');
+      if (!cpu.device_add(device.address, {lamp: 1, switch: 2, textout: 3, textin: 4}[device.kind])) throw new Error('Could not map I/O device.');
     }
     devices = assembled.devices;
     buildDevices();

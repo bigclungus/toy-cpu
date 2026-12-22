@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 mod instructions;
 pub use instructions::*;
@@ -20,11 +20,17 @@ type Chunk = [Word; WORDS_PER_CHUNK];
 pub struct Memory {
     chunks: [Option<Arc<Chunk>>; CHUNK_COUNT],
     devices: BTreeMap<Word, Device>,
+    text: BTreeMap<Word, Arc<TextBuffer>>,
     stack_enabled: bool,
 }
 
+pub const TEXT_CAPACITY: usize = 4096;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Device { Lamp(bool), Switch(bool) }
+pub enum Device { Lamp(bool), Switch(bool), TextIn, TextOut }
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct TextBuffer { bytes: VecDeque<u8>, truncated: bool }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MemoryAccessError {
@@ -43,6 +49,9 @@ impl Memory {
     /// Map a new zero-initialized device. Loading code must check collisions first.
     pub fn map_device(&mut self, address: Word, device: Device) -> bool {
         if Self::location(address).is_err() || self.devices.contains_key(&address) || (self.stack_enabled && address >= STACK_BOTTOM) { return false; }
+        if matches!(device, Device::TextIn | Device::TextOut) {
+            self.text.insert(address, Arc::new(TextBuffer::default()));
+        }
         self.devices.insert(address, device);
         true
     }
@@ -53,21 +62,58 @@ impl Memory {
         if let Some(Device::Switch(state)) = self.devices.get_mut(&address) { *state = value; true } else { false }
     }
 
+    /// Queue a whole printable ASCII line plus newline, or reject it unchanged.
+    pub fn submit_text(&mut self, address: Word, line: &[u8]) -> bool {
+        if self.device(address) != Some(Device::TextIn) || !line.iter().all(|b| (32..=126).contains(b)) { return false; }
+        let buffer = self.text.get_mut(&address).unwrap();
+        if line.len() >= TEXT_CAPACITY || buffer.bytes.len() + line.len() + 1 > TEXT_CAPACITY { return false; }
+        let buffer = Arc::make_mut(buffer);
+        buffer.bytes.extend(line.iter().copied());
+        buffer.bytes.push_back(b'\n');
+        true
+    }
+
+    pub fn text_bytes(&self, address: Word) -> Option<&VecDeque<u8>> {
+        self.text.get(&address).map(|buffer| &buffer.bytes)
+    }
+
+    pub fn text_truncated(&self, address: Word) -> bool {
+        self.text.get(&address).is_some_and(|buffer| buffer.truncated)
+    }
+
+    /// Inspect memory without consuming input.
     pub fn read(&self, address: Word) -> Result<Word, MemoryAccessError> {
         let (chunk, offset) = Self::location(address)?;
         match self.devices.get(&address) {
-            Some(Device::Lamp(_)) => return Err(MemoryAccessError { address }),
+            Some(Device::Lamp(_) | Device::TextOut) => return Err(MemoryAccessError { address }),
             Some(Device::Switch(value)) => return Ok(Word::from(*value)),
+            Some(Device::TextIn) => return Ok(self.text[&address].bytes.front().copied().unwrap_or(0) as Word),
             None => {}
         }
         Ok(self.chunks[chunk].as_ref().map_or(0, |words| words[offset]))
+    }
+
+    /// Read as an instruction, consuming text input in this memory state only.
+    pub fn read_consuming(&mut self, address: Word) -> Result<Word, MemoryAccessError> {
+        let value = self.read(address)?;
+        if value != 0 && self.device(address) == Some(Device::TextIn) {
+            Arc::make_mut(self.text.get_mut(&address).unwrap()).bytes.pop_front();
+        }
+        Ok(value)
     }
 
     pub fn write(&mut self, address: Word, value: Word) -> Result<(), MemoryAccessError> {
         let (chunk, offset) = Self::location(address)?;
         match self.devices.get_mut(&address) {
             Some(Device::Lamp(state)) => { *state = value != 0; return Ok(()); }
-            Some(Device::Switch(_)) => return Err(MemoryAccessError { address }),
+            Some(Device::Switch(_) | Device::TextIn) => return Err(MemoryAccessError { address }),
+            Some(Device::TextOut) => {
+                if value != 10 && !(32..=126).contains(&value) { return Err(MemoryAccessError { address }); }
+                let buffer = Arc::make_mut(self.text.get_mut(&address).unwrap());
+                if buffer.bytes.len() == TEXT_CAPACITY { buffer.bytes.pop_front(); buffer.truncated = true; }
+                buffer.bytes.push_back(value as u8);
+                return Ok(());
+            }
             None => {}
         }
         if value == 0 && self.chunks[chunk].is_none() {

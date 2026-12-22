@@ -6,6 +6,7 @@ use toy_cpu::{Device, Add, And, Or, Xor, Compare, Cpu, Divide, EncodedInstructio
 struct Session {
     cpu: Cpu,
     length: usize,
+    input_staging: Vec<u8>,
 }
 
 impl Session {
@@ -19,11 +20,12 @@ impl Session {
     // 0 = finished, 1 = executed, 2 = invalid encoding, 3 = memory error, 4 = arithmetic fault.
     fn step(&mut self) -> u32 {
         if self.cpu.pc as usize >= self.length { return 0; }
-        let Ok(word) = self.cpu.memory.read(self.cpu.pc) else { return 3; };
+        let mut candidate = self.cpu.clone();
+        let Ok(word) = candidate.memory.read_consuming(candidate.pc) else { return 3; };
         let Ok(instruction) = EncodedInstruction::decode(word) else { return 2; };
-        match instruction.execute(&self.cpu) {
+        match instruction.execute(&candidate) {
             Ok(next) => { self.cpu = next; 1 }
-            Err(InstructionExecutionError::ArithmeticOverflow(state)) => { self.cpu = *state; 4 }
+            Err(InstructionExecutionError::ArithmeticOverflow(mut state)) => { state.memory = self.cpu.memory.clone(); self.cpu = *state; 4 }
             Err(InstructionExecutionError::MemoryAccess(_)) => 3,
             Err(InstructionExecutionError::StackDisabled) => 5,
             Err(InstructionExecutionError::StackOverflow) => 6,
@@ -111,7 +113,7 @@ pub extern "C" fn memory_read(address: Word) -> Word { SESSION.with(|s| s.borrow
 // Devices are added only after the complete program (including gaps) has been loaded.
 #[unsafe(no_mangle)]
 pub extern "C" fn device_add(address: Word, kind: u32) -> u32 {
-    let device = match kind { 1 => Device::Lamp(false), 2 => Device::Switch(false), _ => return 0 };
+    let device = match kind { 1 => Device::Lamp(false), 2 => Device::Switch(false), 3 => Device::TextOut, 4 => Device::TextIn, _ => return 0 };
     SESSION.with(|s| u32::from(s.borrow_mut().cpu.memory.map_device(address, device)))
 }
 #[unsafe(no_mangle)]
@@ -123,8 +125,41 @@ pub extern "C" fn device_set_switch(address: Word, value: u32) -> u32 {
 pub extern "C" fn device_state(address: Word) -> u32 {
     SESSION.with(|s| match s.borrow().cpu.memory.device(address) {
         Some(Device::Lamp(value) | Device::Switch(value)) => u32::from(value),
-        None => 2,
+        _ => 2,
     })
+}
+
+// Staging is separate from CPU state; submitting validates and commits the entire line.
+#[unsafe(no_mangle)]
+pub extern "C" fn text_stage_clear() { SESSION.with(|s| s.borrow_mut().input_staging.clear()); }
+#[unsafe(no_mangle)]
+pub extern "C" fn text_stage_push(byte: u32) -> u32 {
+    SESSION.with(|s| {
+        let mut s = s.borrow_mut();
+        if !(32..=126).contains(&byte) || s.input_staging.len() >= toy_cpu::TEXT_CAPACITY - 1 { return 0; }
+        s.input_staging.push(byte as u8);
+        1
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn text_submit(address: Word) -> u32 {
+    SESSION.with(|s| {
+        let mut s = s.borrow_mut();
+        let line = std::mem::take(&mut s.input_staging);
+        u32::from(s.cpu.memory.submit_text(address, &line))
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn text_length(address: Word) -> u32 {
+    SESSION.with(|s| s.borrow().cpu.memory.text_bytes(address).map_or(0, |b| b.len() as u32))
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn text_byte(address: Word, index: u32) -> u32 {
+    SESSION.with(|s| s.borrow().cpu.memory.text_bytes(address).and_then(|b| b.get(index as usize)).copied().unwrap_or(0) as u32)
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn text_truncated(address: Word) -> u32 {
+    SESSION.with(|s| u32::from(s.borrow().cpu.memory.text_truncated(address)))
 }
 
 #[cfg(test)]

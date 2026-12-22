@@ -84,7 +84,7 @@ export function assemble(source, encode, addresses = []) {
     if (directive) {
       const type = `${directive[1]}:${directive[2]}`.toLowerCase();
       const args = argumentsOf(directive[3] || '');
-      if (type === 'io:lamp' || type === 'io:switch') {
+      if (['io:lamp', 'io:switch', 'io:textout', 'io:textin'].includes(type)) {
         if (started) throw new Error('I/O declarations must appear before code, labels and assembler directives');
         if (args.length !== 2) throw new Error('I/O declaration expects name, address');
         if (!identifier.test(args[0])) throw new Error('invalid device name');

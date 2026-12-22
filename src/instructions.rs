@@ -148,11 +148,11 @@ pub struct Load {
 }
 impl Instruction for Load {
     fn execute(&self, cpu: &Cpu) -> Result<Cpu, InstructionExecutionError> {
-        let value = cpu
-            .memory
-            .read(self.src.read(cpu))
-            .map_err(InstructionExecutionError::MemoryAccess)?;
         let mut next = cpu.clone();
+        let value = next
+            .memory
+            .read_consuming(self.src.read(cpu))
+            .map_err(InstructionExecutionError::MemoryAccess)?;
         self.dst.write(&mut next, value);
         advance(&mut next);
         Ok(next)
@@ -238,8 +238,8 @@ pub struct Pop { pub reg: Register }
 impl Instruction for Pop {
     fn execute(&self, cpu: &Cpu) -> Result<Cpu, InstructionExecutionError> {
         check_stack(cpu, false)?;
-        let value = cpu.memory.read(cpu.sp).map_err(InstructionExecutionError::MemoryAccess)?;
         let mut next = cpu.clone();
+        let value = next.memory.read_consuming(cpu.sp).map_err(InstructionExecutionError::MemoryAccess)?;
         next.sp += 1;
         self.reg.write(&mut next, value);
         advance(&mut next);
@@ -266,9 +266,9 @@ pub struct Ret;
 impl Instruction for Ret {
     fn execute(&self, cpu: &Cpu) -> Result<Cpu, InstructionExecutionError> {
         check_stack(cpu, false)?;
-        let target = cpu.memory.read(cpu.sp).map_err(InstructionExecutionError::MemoryAccess)?;
-        if target >= crate::MEMORY_WORDS as Word { return Err(InstructionExecutionError::InvalidReturnAddress(target)); }
         let mut next = cpu.clone();
+        let target = next.memory.read_consuming(cpu.sp).map_err(InstructionExecutionError::MemoryAccess)?;
+        if target >= crate::MEMORY_WORDS as Word { return Err(InstructionExecutionError::InvalidReturnAddress(target)); }
         next.sp += 1;
         next.pc = target;
         Ok(next)
