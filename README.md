@@ -27,6 +27,8 @@ A minimal Rust CPU with registers `S`, `A`, `B`, `C`, an instruction pointer, an
 | `POP` | `POP reg` | Pop into the register; for `POP SP`, the popped value replaces the incremented SP. |
 | `CALL` | `CALL addr` | Push the next PC and jump to addr. |
 | `RET` | `RET` | Pop PC and jump directly; an out-of-memory address faults without popping. |
+| `ENABLEINT` / `DISABLEINT` | `ENABLEINT` / `DISABLEINT` | Set or clear S bit 2, enabling or disabling interrupts. |
+| `IRET` | `IRET` | Restore S and PC from the interrupt stack frame and leave the handler; faults outside a handler or on invalid frame. |
 | `JMP` | `JMP addr` | Jump unconditionally. |
 | `JE` | `JE addr` | Jump if S bit 0 is set. |
 | `JNE` | `JNE addr` | Jump if S bit 0 is clear. |
@@ -40,9 +42,9 @@ A minimal Rust CPU with registers `S`, `A`, `B`, `C`, an instruction pointer, an
 | `@asm:address` | `@asm:address number` or `#number` | Set the address for subsequent words, initially 0. Numeric only, 0 to 32767; no space after `#`. Cannot move backwards or overlap earlier words. Gaps are zero-filled. Emits no words. |
 | `@asm:data` | `@asm:data value, ...` | Emit one or more sequential words from numbers, labels, ASCII characters or strings. A string emits one word per character, without a terminator. `WORD` is not supported. |
 | `@io:lamp` | `@io:lamp name, device_addr` | Declare a named write-only lamp. Writing 0 turns it off; any other value turns it on. Reading it faults without advancing PC. |
-| `@io:switch` | `@io:switch name, device_addr` | Declare a named read-only switch. It reads 0 or 1 and can be toggled in the UI. Writing it faults without advancing PC. |
-| `@io:textout` | `@io:textout name, device_addr` | Write-only text display. Each store appends printable ASCII (32 to 126) or newline (10); other values and reads fault without changing state. Keeps the newest 4096 characters and indicates truncation. |
-| `@io:textin` | `@io:textin name, device_addr` | Read-only text input. Send queues a printable ASCII line and newline, up to 4096 characters total; a line that will not fit is rejected. Each load consumes one character, or returns 0 if empty. Writes fault. |
+| `@io:switch` | `@io:switch name, device_addr[, handler]` | Read-only switch, 0 or 1; changes latch an interrupt if a handler is specified. Writes fault. |
+| `@io:textout` | `@io:textout name, device_addr, width` | Write-only fixed display of `width` cells at consecutive addresses. Store printable ASCII (32 to 126) to replace a cell, or 0 to clear it. Other values and reads fault. |
+| `@io:textin` | `@io:textin name, device_addr[, handler]` | Read-only single-character input. Send one printable ASCII character, or empty for newline. New input is dropped while occupied. LOAD consumes it, or returns 0 when empty; writes fault. Interrupt pending while unread if a handler is specified. |
 
 ## Term definitions
 
@@ -57,7 +59,9 @@ A minimal Rust CPU with registers `S`, `A`, `B`, `C`, an instruction pointer, an
 | `value` | A `word32` number, label address, ASCII character literal, or string for `@asm:data`. |
 | Label / `name` | Case-insensitive identifier matching `[a-zA-Z_][a-zA-Z0-9_]*`. Define `loop:` on its own or before a statement; it marks the current address, even before an address directive. Device names share this namespace. Jumps, `MOVI`, data and device addresses accept forward or backward labels. Duplicate or unknown labels are errors. |
 | Literals | Character literals like `'a'` contain exactly one ASCII character; strings like `"a, b; c"` are allowed only in `@asm:data`. Quotes protect commas and semicolons. No escapes; empty and non-ASCII literals are errors. |
-| `device_addr` | Number from 0 to 32767 or label alias, not `#number` or a character literal. Device declarations must precede code, labels and assembler directives. Cycles, duplicate device addresses, and explicit code or data at a device address are errors; zero-filled gaps are allowed. Each device occupies one word; Load / reset clears device state and text buffers. Instruction fetches obey device read rules; failed instructions do not consume input. |
+| `device_addr` | Number from 0 to 32767 or label alias, not `#number` or a character literal. Device declarations precede code and assembler directives. Device ranges cannot overlap each other, explicit code, data or stack; zero-filled gaps are allowed. Reset clears device state. Fetches obey device read rules; failed instructions do not consume input. |
+| Interrupts | Optional `handler` is an integer address or forward/backward label in loaded memory, not a device; requires `@asm:stack`. Lowest device address wins. Switch changes coalesce; input is pending while unread. Before fetch, enabled entry atomically pushes PC then S, clears S bit 2 and jumps to handler. No nesting even if re-enabled. Entry counts as one Step; handler saves other registers. `IRET` restores S then PC. Stack faults leave state unchanged. Finished programs and faults do not restart automatically. |
+| Program slots | The working draft is saved in browser local storage; four numbered slots can be explicitly saved and opened. Storage is local to this browser and can be cleared. |
 | SP / stack | SP starts at 32768 with a stack, otherwise 0. Stack operations require the directive and validate SP between 31744 and 32768: push at 31744 overflows, pop at 32768 underflows. Faults leave state unchanged. They preserve flags except POP S. Ordinary memory operations can overwrite stack words. Devices, explicit code and data cannot occupy the reserved range. |
 | Memory / PC | 32,768 32-bit word addresses shared by program and data; stores can overwrite code. Ordinary instructions write their result then advance PC by one, including when writing PC. Jumps, CALL and RET set PC directly. Invalid memory access or instruction encoding stops without advancing PC. Zero is not a valid instruction. |
 | Load / Step / Run | Load resets the CPU and loads the program; editing requires loading again. Step executes one instruction. Run stops on an error or when PC reaches or passes the end of the loaded program. There is no halt instruction. |

@@ -4,22 +4,18 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Toy CPU</title>
-  <link rel="stylesheet" href="style.css?v=20261222-textio">
+  <link rel="stylesheet" href="style.css?v=20261222-interrupts">
 </head>
 <body>
   <main>
-    <h1>Toy CPU</h1>
-    <p><a href="https://github.com/bigclungus/toy-cpu">Source code on GitHub</a></p>
+    <header class="page-header"><h1>Toy CPU</h1><a href="https://github.com/bigclungus/toy-cpu">Source code on GitHub</a></header>
     <div class="layout">
-      <section aria-labelledby="editor-heading">
-        <h2 id="editor-heading">Program</h2>
-        <p>One statement per line. Comments start with <code>;</code>.</p>
-        <label for="program">Assembly</label>
+      <section aria-label="Program">
         <div class="editor-shell">
           <div class="gutter-clip" aria-hidden="true"><div id="gutter"></div></div>
           <div class="editor-area">
             <div class="highlights-clip" aria-hidden="true"><div id="highlights"></div></div>
-            <textarea id="program" spellcheck="false" wrap="off" disabled>; Sum 5 + 4 + 3 + 2 + 1, then store 15 at address 100
+            <textarea id="program" aria-label="Assembly program" spellcheck="false" wrap="off" disabled>; Sum 5 + 4 + 3 + 2 + 1, then store 15 at address 100
 MOVI A, 100   ; 0: result address
 MOVI B, 5     ; 1: countdown
 MOVI C, 0     ; 2: sum
@@ -34,6 +30,12 @@ MOVI C, 0     ; 10: skipped
 STORE A, C    ; 11: memory[100] = 15</textarea>
           </div>
         </div>
+        <div class="buttons storage-controls">
+          <label for="program-slot">Program slot</label>
+          <select id="program-slot" aria-label="Program slot"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select>
+          <button id="save-slot" type="button">Save to slot</button><button id="load-slot" type="button">Open slot</button>
+        </div>
+        <p id="storage-status" role="status"></p>
         <div class="buttons">
           <button id="load" disabled>Load / reset</button>
           <button id="step" disabled>Step</button>
@@ -59,8 +61,12 @@ STORE A, C    ; 11: memory[100] = 15</textarea>
       </section>
       <aside aria-labelledby="reference-heading" tabindex="0">
         <h2 id="reference-heading">Reference</h2>
-        <h3>Instructions</h3>
-        <div class="table-wrap">
+        <div class="reference-tabs" role="tablist" aria-label="Reference tables">
+          <button type="button" role="tab" id="tab-instructions" aria-selected="true" aria-controls="panel-instructions">Instructions</button>
+          <button type="button" role="tab" id="tab-directives" aria-selected="false" aria-controls="panel-directives" tabindex="-1">Directives</button>
+          <button type="button" role="tab" id="tab-terms" aria-selected="false" aria-controls="panel-terms" tabindex="-1">Terms</button>
+        </div>
+        <div class="table-wrap" role="tabpanel" id="panel-instructions" aria-labelledby="tab-instructions">
           <table class="reference">
             <thead><tr><th scope="col">Mnemonic</th><th scope="col">Syntax</th><th scope="col">Effect</th></tr></thead>
             <tbody>
@@ -85,6 +91,8 @@ STORE A, C    ; 11: memory[100] = 15</textarea>
               <tr><th scope="row"><code>POP</code></th><td><code>POP reg</code></td><td>Pop into the register; for POP SP, the popped value replaces the incremented SP.</td></tr>
               <tr><th scope="row"><code>CALL</code></th><td><code>CALL addr</code></td><td>Push the next PC and jump to addr.</td></tr>
               <tr><th scope="row"><code>RET</code></th><td><code>RET</code></td><td>Pop PC and jump directly; an out-of-memory address faults without popping.</td></tr>
+              <tr><th scope="row"><code>ENABLEINT</code> / <code>DISABLEINT</code></th><td><code>ENABLEINT</code> / <code>DISABLEINT</code></td><td>Set or clear S bit 2, enabling or disabling interrupts.</td></tr>
+              <tr><th scope="row"><code>IRET</code></th><td><code>IRET</code></td><td>Restore S and PC from the interrupt stack frame and leave the handler; faults outside a handler or on invalid frame.</td></tr>
               <tr><th scope="row"><code>JMP</code></th><td><code>JMP addr</code></td><td>Jump unconditionally.</td></tr>
               <tr><th scope="row"><code>JE</code></th><td><code>JE addr</code></td><td>Jump if S bit 0 is set.</td></tr>
               <tr><th scope="row"><code>JNE</code></th><td><code>JNE addr</code></td><td>Jump if S bit 0 is clear.</td></tr>
@@ -92,8 +100,7 @@ STORE A, C    ; 11: memory[100] = 15</textarea>
             </tbody>
           </table>
         </div>
-        <h3>Directives</h3>
-        <div class="table-wrap">
+        <div class="table-wrap" role="tabpanel" id="panel-directives" aria-labelledby="tab-directives" hidden>
           <table class="reference">
             <thead><tr><th scope="col">Directive</th><th scope="col">Syntax</th><th scope="col">Effect</th></tr></thead>
             <tbody>
@@ -101,14 +108,13 @@ STORE A, C    ; 11: memory[100] = 15</textarea>
               <tr><th scope="row"><code>@asm:address</code></th><td><code>@asm:address number</code> or <code>#number</code></td><td>Set the address for subsequent words, initially 0. Numeric only, 0 to 32767; no space after <code>#</code>. Cannot move backwards or overlap earlier words. Gaps are zero-filled. Emits no words.</td></tr>
               <tr><th scope="row"><code>@asm:data</code></th><td><code>@asm:data value, ...</code></td><td>Emit one or more sequential words from numbers, labels, ASCII characters or strings. A string emits one word per character, without a terminator. <code>WORD</code> is not supported.</td></tr>
               <tr><th scope="row"><code>@io:lamp</code></th><td><code>@io:lamp name, device_addr</code></td><td>Declare a named write-only lamp. Writing 0 turns it off; any other value turns it on. Reading it faults without advancing PC.</td></tr>
-              <tr><th scope="row"><code>@io:switch</code></th><td><code>@io:switch name, device_addr</code></td><td>Declare a named read-only switch. It reads 0 or 1 and can be toggled in the UI. Writing it faults without advancing PC.</td></tr>
-              <tr><th scope="row"><code>@io:textout</code></th><td><code>@io:textout name, device_addr</code></td><td>Write-only text display. Each store appends printable ASCII (32 to 126) or newline (10); other values and reads fault without changing state. Keeps the newest 4096 characters and indicates truncation.</td></tr>
-              <tr><th scope="row"><code>@io:textin</code></th><td><code>@io:textin name, device_addr</code></td><td>Read-only text input. Send queues a printable ASCII line and newline, up to 4096 characters total; a line that will not fit is rejected. Each load consumes one character, or returns 0 if empty. Writes fault.</td></tr>
+              <tr><th scope="row"><code>@io:switch</code></th><td><code>@io:switch name, device_addr[, handler]</code></td><td>Read-only switch, 0 or 1; changes latch an interrupt if a handler is specified. Writes fault.</td></tr>
+              <tr><th scope="row"><code>@io:textout</code></th><td><code>@io:textout name, device_addr, width</code></td><td>Write-only fixed display of width cells at consecutive addresses. Store printable ASCII (32 to 126) to replace a cell, or 0 to clear it. Other values and reads fault.</td></tr>
+              <tr><th scope="row"><code>@io:textin</code></th><td><code>@io:textin name, device_addr[, handler]</code></td><td>Read-only single-character input. Send one printable ASCII character, or empty for newline. New input is dropped while occupied. LOAD consumes it, or returns 0 when empty; writes fault. Interrupt pending while unread if a handler is specified.</td></tr>
             </tbody>
           </table>
         </div>
-        <h3>Term definitions</h3>
-        <div class="table-wrap">
+        <div class="table-wrap" role="tabpanel" id="panel-terms" aria-labelledby="tab-terms" hidden>
           <table class="reference">
             <thead><tr><th scope="col">Term</th><th scope="col">Meaning</th></tr></thead>
             <tbody>
@@ -121,7 +127,9 @@ STORE A, C    ; 11: memory[100] = 15</textarea>
               <tr><th scope="row"><code>value</code></th><td>A <code>word32</code> number, label address, ASCII character literal, or string for <code>@asm:data</code>.</td></tr>
               <tr><th scope="row">Label / <code>name</code></th><td>Case-insensitive identifier matching <code>[a-zA-Z_][a-zA-Z0-9_]*</code>. Define <code>loop:</code> on its own or before a statement; it marks the current address, even before an address directive. Device names share this namespace. Jumps, <code>MOVI</code>, data and device addresses accept forward or backward labels. Duplicate or unknown labels are errors.</td></tr>
               <tr><th scope="row">Literals</th><td>Character literals like <code>'a'</code> contain exactly one ASCII character; strings like <code>"a, b; c"</code> are allowed only in <code>@asm:data</code>. Quotes protect commas and semicolons. No escapes; empty and non-ASCII literals are errors.</td></tr>
-              <tr><th scope="row"><code>device_addr</code></th><td>Number from 0 to 32767 or label alias, not <code>#number</code> or a character literal. Device declarations must precede code, labels and assembler directives. Cycles, duplicate device addresses, and explicit code or data at a device address are errors; zero-filled gaps are allowed. Each device occupies one word; Load / reset clears device state and text buffers. Instruction fetches obey device read rules; failed instructions do not consume input.</td></tr>
+              <tr><th scope="row"><code>device_addr</code></th><td>Number from 0 to 32767 or label alias, not <code>#number</code> or a character literal. Declarations precede code and assembler directives. Device ranges cannot overlap each other, explicit code, data or stack; zero-filled gaps are allowed. Reset clears device state. Fetches obey device read rules; failed instructions do not consume input.</td></tr>
+              <tr><th scope="row">Interrupts</th><td>Optional handler is an integer address or label in loaded memory, not a device; requires <code>@asm:stack</code>. Lowest device address wins. Switch changes coalesce; input is pending while unread. Before fetch, enabled entry atomically pushes PC then S, clears S bit 2 and jumps to the handler. No nesting even if re-enabled. Entry counts as one Step; handler saves other registers. <code>IRET</code> restores S then PC. Stack faults leave state unchanged. Finished programs and faults do not restart automatically.</td></tr>
+              <tr><th scope="row">Program slots</th><td>The working draft is saved in browser local storage; four numbered slots can be explicitly saved and opened. Storage is local to this browser and can be cleared.</td></tr>
               <tr><th scope="row">SP / stack</th><td>SP starts at 32768 with a stack, otherwise 0. Stack operations require the directive and validate SP between 31744 and 32768: push at 31744 overflows, pop at 32768 underflows. Faults leave state unchanged. They preserve flags except POP S. Ordinary memory operations can overwrite stack words. Devices, explicit code and data cannot occupy the reserved range.</td></tr>
               <tr><th scope="row">Memory / PC</th><td>32,768 32-bit word addresses shared by program and data; stores can overwrite code. Ordinary instructions write their result then advance PC by one, including when writing PC. Jumps, CALL and RET set PC directly. Invalid memory access or instruction encoding stops without advancing PC. Zero is not a valid instruction.</td></tr>
               <tr><th scope="row">Load / Step / Run</th><td>Load resets the CPU and loads the program; editing requires loading again. Step executes one instruction. Run stops on an error or when PC reaches or passes the end of the loaded program. There is no halt instruction.</td></tr>
@@ -132,6 +140,6 @@ STORE A, C    ; 11: memory[100] = 15</textarea>
       </aside>
     </div>
   </main>
-  <script type="module" src="app.js?v=20261222-textio"></script>
+  <script type="module" src="app.js?v=20261222-interrupts"></script>
 </body>
 </html>

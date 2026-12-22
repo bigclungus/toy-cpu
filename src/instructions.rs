@@ -94,6 +94,8 @@ binary_instruction!(RotateRight, |dst: Word, src: Word| dst.rotate_right(src));
 
 /// Bit 1 of S records unsigned arithmetic overflow or underflow.
 pub const OVERFLOW_FLAG: Word = 2;
+/// S bit 2 enables interrupt entry at instruction boundaries.
+pub const INTERRUPT_FLAG: Word = 4;
 
 macro_rules! checked_arithmetic {
     ($name:ident, $method:ident) => {
@@ -299,6 +301,9 @@ pub enum EncodedInstruction {
     Pop(Pop),
     Call(Call),
     Ret,
+    EnableInterrupts,
+    DisableInterrupts,
+    InterruptReturn,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecodeError {
@@ -351,6 +356,9 @@ impl EncodedInstruction {
                 20 | (i.target << 8)
             },
             Self::Ret => 21,
+            Self::EnableInterrupts => 28,
+            Self::DisableInterrupts => 29,
+            Self::InterruptReturn => 30,
             Self::Jump(i) => {
                 if i.target >= crate::MEMORY_WORDS as Word { return Err(EncodeError::ImmediateTooLarge); }
                 let opcode = match i.condition { JumpCondition::Always => 9, JumpCondition::Equal => 10, JumpCondition::NotEqual => 11, JumpCondition::Overflow => 15 };
@@ -371,6 +379,10 @@ impl EncodedInstruction {
             } else {
                 Err(DecodeError::ReservedBits)
             };
+        }
+        if (28..=30).contains(&opcode) {
+            if word != opcode { return Err(DecodeError::ReservedBits); }
+            return Ok(match opcode { 28 => Self::EnableInterrupts, 29 => Self::DisableInterrupts, _ => Self::InterruptReturn });
         }
         if opcode == 21 { return if word == 21 { Ok(Self::Ret) } else { Err(DecodeError::ReservedBits) }; }
         if opcode == 20 {
@@ -453,6 +465,26 @@ impl Instruction for EncodedInstruction {
             Self::Pop(i) => i.execute(cpu),
             Self::Call(i) => i.execute(cpu),
             Self::Ret => Ret.execute(cpu),
+            Self::EnableInterrupts | Self::DisableInterrupts => {
+                let mut next = cpu.clone();
+                if *self == Self::EnableInterrupts { next.s |= INTERRUPT_FLAG; } else { next.s &= !INTERRUPT_FLAG; }
+                advance(&mut next);
+                Ok(next)
+            }
+            Self::InterruptReturn => {
+                if !cpu.in_interrupt { return Err(InstructionExecutionError::NotInInterrupt); }
+                check_stack(cpu, false)?;
+                if cpu.sp > crate::STACK_TOP - 2 { return Err(InstructionExecutionError::StackUnderflow); }
+                let flags = cpu.memory.read(cpu.sp).map_err(InstructionExecutionError::MemoryAccess)?;
+                let target = cpu.memory.read(cpu.sp + 1).map_err(InstructionExecutionError::MemoryAccess)?;
+                if target >= crate::MEMORY_WORDS as Word { return Err(InstructionExecutionError::InvalidReturnAddress(target)); }
+                let mut next = cpu.clone();
+                next.sp += 2;
+                next.s = flags;
+                next.pc = target;
+                next.in_interrupt = false;
+                Ok(next)
+            },
         }
     }
 }

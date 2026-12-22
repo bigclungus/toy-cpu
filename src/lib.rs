@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 
 mod instructions;
 pub use instructions::*;
@@ -20,17 +20,14 @@ type Chunk = [Word; WORDS_PER_CHUNK];
 pub struct Memory {
     chunks: [Option<Arc<Chunk>>; CHUNK_COUNT],
     devices: BTreeMap<Word, Device>,
-    text: BTreeMap<Word, Arc<TextBuffer>>,
+    text: BTreeMap<Word, Option<u8>>,
     stack_enabled: bool,
+    interrupt_handlers: BTreeMap<Word, Word>,
+    pending_switches: std::collections::BTreeSet<Word>,
 }
-
-pub const TEXT_CAPACITY: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Device { Lamp(bool), Switch(bool), TextIn, TextOut }
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct TextBuffer { bytes: VecDeque<u8>, truncated: bool }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MemoryAccessError {
@@ -50,7 +47,7 @@ impl Memory {
     pub fn map_device(&mut self, address: Word, device: Device) -> bool {
         if Self::location(address).is_err() || self.devices.contains_key(&address) || (self.stack_enabled && address >= STACK_BOTTOM) { return false; }
         if matches!(device, Device::TextIn | Device::TextOut) {
-            self.text.insert(address, Arc::new(TextBuffer::default()));
+            self.text.insert(address, None);
         }
         self.devices.insert(address, device);
         true
@@ -59,26 +56,40 @@ impl Memory {
     pub fn device(&self, address: Word) -> Option<Device> { self.devices.get(&address).copied() }
 
     pub fn set_switch(&mut self, address: Word, value: bool) -> bool {
-        if let Some(Device::Switch(state)) = self.devices.get_mut(&address) { *state = value; true } else { false }
+        if let Some(Device::Switch(state)) = self.devices.get_mut(&address) {
+            if *state != value && self.interrupt_handlers.contains_key(&address) { self.pending_switches.insert(address); }
+            *state = value; true
+        } else { false }
     }
 
-    /// Queue a whole printable ASCII line plus newline, or reject it unchanged.
+    pub fn set_interrupt_handler(&mut self, address: Word, handler: Word) -> bool {
+        if !self.stack_enabled || handler >= MEMORY_WORDS as Word || !matches!(self.device(address), Some(Device::Switch(_) | Device::TextIn)) { return false; }
+        self.interrupt_handlers.insert(address, handler); true
+    }
+
+    fn pending_interrupt(&self) -> Option<(Word, Word)> {
+        self.interrupt_handlers.iter().find_map(|(&address, &handler)| {
+            let pending = match self.device(address) {
+                Some(Device::Switch(_)) => self.pending_switches.contains(&address),
+                Some(Device::TextIn) => self.text[&address].is_some(),
+                _ => false,
+            };
+            pending.then_some((address, handler))
+        })
+    }
+
+    /// Accept one printable character or newline; drop new input while occupied.
     pub fn submit_text(&mut self, address: Word, line: &[u8]) -> bool {
-        if self.device(address) != Some(Device::TextIn) || !line.iter().all(|b| (32..=126).contains(b)) { return false; }
-        let buffer = self.text.get_mut(&address).unwrap();
-        if line.len() >= TEXT_CAPACITY || buffer.bytes.len() + line.len() + 1 > TEXT_CAPACITY { return false; }
-        let buffer = Arc::make_mut(buffer);
-        buffer.bytes.extend(line.iter().copied());
-        buffer.bytes.push_back(b'\n');
+        if self.device(address) != Some(Device::TextIn) || line.len() != 1 || !(line[0] == 10 || (32..=126).contains(&line[0])) { return false; }
+        let cell = self.text.get_mut(&address).unwrap();
+        if cell.is_some() { return false; }
+        *cell = Some(line[0]);
         true
     }
 
-    pub fn text_bytes(&self, address: Word) -> Option<&VecDeque<u8>> {
-        self.text.get(&address).map(|buffer| &buffer.bytes)
-    }
-
-    pub fn text_truncated(&self, address: Word) -> bool {
-        self.text.get(&address).is_some_and(|buffer| buffer.truncated)
+    /// Inspect a text device's cell without consuming it.
+    pub fn text_cell(&self, address: Word) -> Option<u8> {
+        self.text.get(&address).copied().flatten()
     }
 
     /// Inspect memory without consuming input.
@@ -87,7 +98,7 @@ impl Memory {
         match self.devices.get(&address) {
             Some(Device::Lamp(_) | Device::TextOut) => return Err(MemoryAccessError { address }),
             Some(Device::Switch(value)) => return Ok(Word::from(*value)),
-            Some(Device::TextIn) => return Ok(self.text[&address].bytes.front().copied().unwrap_or(0) as Word),
+            Some(Device::TextIn) => return Ok(self.text[&address].unwrap_or(0) as Word),
             None => {}
         }
         Ok(self.chunks[chunk].as_ref().map_or(0, |words| words[offset]))
@@ -97,7 +108,7 @@ impl Memory {
     pub fn read_consuming(&mut self, address: Word) -> Result<Word, MemoryAccessError> {
         let value = self.read(address)?;
         if value != 0 && self.device(address) == Some(Device::TextIn) {
-            Arc::make_mut(self.text.get_mut(&address).unwrap()).bytes.pop_front();
+            *self.text.get_mut(&address).unwrap() = None;
         }
         Ok(value)
     }
@@ -108,10 +119,8 @@ impl Memory {
             Some(Device::Lamp(state)) => { *state = value != 0; return Ok(()); }
             Some(Device::Switch(_) | Device::TextIn) => return Err(MemoryAccessError { address }),
             Some(Device::TextOut) => {
-                if value != 10 && !(32..=126).contains(&value) { return Err(MemoryAccessError { address }); }
-                let buffer = Arc::make_mut(self.text.get_mut(&address).unwrap());
-                if buffer.bytes.len() == TEXT_CAPACITY { buffer.bytes.pop_front(); buffer.truncated = true; }
-                buffer.bytes.push_back(value as u8);
+                if value != 0 && !(32..=126).contains(&value) { return Err(MemoryAccessError { address }); }
+                *self.text.get_mut(&address).unwrap() = if value == 0 { None } else { Some(value as u8) };
                 return Ok(());
             }
             None => {}
@@ -134,6 +143,7 @@ pub struct Cpu {
     pub pc: Word,
     pub sp: Word,
     pub memory: Memory,
+    pub in_interrupt: bool,
 }
 
 impl Cpu {
@@ -146,6 +156,25 @@ impl Cpu {
     }
 
     pub fn stack_enabled(&self) -> bool { self.memory.stack_enabled }
+
+    /// Enter one pending interrupt atomically, before fetching the next instruction.
+    pub fn service_interrupt(&mut self) -> Result<bool, InstructionExecutionError> {
+        if self.in_interrupt || self.s & INTERRUPT_FLAG == 0 { return Ok(false); }
+        let Some((address, handler)) = self.memory.pending_interrupt() else { return Ok(false); };
+        if !self.stack_enabled() { return Err(InstructionExecutionError::StackDisabled); }
+        if !(STACK_BOTTOM..=STACK_TOP).contains(&self.sp) { return Err(InstructionExecutionError::InvalidStackPointer(self.sp)); }
+        if self.sp < STACK_BOTTOM + 2 { return Err(InstructionExecutionError::StackOverflow); }
+        let mut next = self.clone();
+        next.memory.write(next.sp - 1, self.pc).map_err(InstructionExecutionError::MemoryAccess)?;
+        next.memory.write(next.sp - 2, self.s).map_err(InstructionExecutionError::MemoryAccess)?;
+        next.sp -= 2;
+        next.s &= !INTERRUPT_FLAG;
+        next.pc = handler;
+        next.in_interrupt = true;
+        next.memory.pending_switches.remove(&address);
+        *self = next;
+        Ok(true)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -156,6 +185,7 @@ pub enum InstructionExecutionError {
     StackUnderflow,
     InvalidStackPointer(Word),
     InvalidReturnAddress(Word),
+    NotInInterrupt,
     /// Division by zero leaves the CPU state unchanged.
     DivisionByZero,
     /// The operation did not write its destination. The supplied state has the

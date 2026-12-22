@@ -1,4 +1,5 @@
-import { assemble } from './assembler.mjs?v=20261222-textio';
+import { assemble } from './assembler.mjs?v=20261222-interrupts';
+import { programStorage } from './program-storage.mjs?v=20261222-interrupts';
 
 const $ = id => document.getElementById(id);
 const editor = $('program');
@@ -52,6 +53,7 @@ function disassemble(word) {
   if (opcode === 15) return `JO ${word >>> 8}`;
   if (opcode >= 9 && opcode <= 11) return `${['JMP', 'JE', 'JNE'][opcode - 9]} ${word >>> 8}`;
   if (opcode === 21) return 'RET';
+  if (opcode >= 28 && opcode <= 30) return ['ENABLEINT', 'DISABLEINT', 'IRET'][opcode - 28];
   if (opcode === 20) return `CALL ${word >>> 8}`;
   const names = ['A', 'B', 'C', 'S', 'PC', 'SP'];
   if (opcode === 18 || opcode === 19) return `${opcode === 18 ? 'PUSH' : 'POP'} ${names[(word >>> 8) & 7]}`;
@@ -67,14 +69,13 @@ function render(message) {
   const addr = address.value;
   const n = Number(addr);
   if (addr !== '' && Number.isInteger(n) && n >= 0 && n < 32768) {
-    const device = devices.find(d => d.address === n);
+    const device = devices.find(d => n >= d.address && n < d.address + (d.width || 1));
     if (device) {
       if (device.kind === 'lamp' || device.kind === 'switch') {
         const state = cpu.device_state(n);
         $('memory').textContent = `${device.kind} ${device.name} at ${n}: ${state ? 'on' : 'off'} (${device.kind === 'lamp' ? 'write-only' : 'read-only'})`;
       } else {
-        const count = cpu.text_length(n);
-        $('memory').textContent = `${device.kind} ${device.name} at ${n}: ${count} character(s) (${device.kind === 'textout' ? 'write-only' : 'read-only'}; inspection does not consume input)`;
+        $('memory').textContent = `${device.kind} ${device.name} at ${n} (${device.kind === 'textout' ? 'write-only cell ' + (n - device.address) : 'read-only; inspection does not consume input'})`;
       }
     } else {
       const word = cpu.memory_read(n) >>> 0;
@@ -91,18 +92,17 @@ function render(message) {
     } else if (device.kind === 'switch') {
       control.checked = cpu.device_state(device.address) === 1;
     } else if (device.kind === 'textout') {
-      const count = cpu.text_length(device.address);
       let text = '';
-      for (let i = 0; i < count; i++) text += String.fromCharCode(cpu.text_byte(device.address, i));
-      if (display.textContent !== text) { display.textContent = text; display.scrollTop = display.scrollHeight; }
-      notice.textContent = cpu.text_truncated(device.address) ? 'Older output discarded.' : '';
+      for (let i = 0; i < device.width; i++) text += String.fromCharCode(cpu.text_byte(device.address + i, 0) || 32);
+      if (display.textContent !== text) display.textContent = text;
     } else {
-      display.textContent = `${cpu.text_length(device.address)} / 4096 queued`;
+      display.textContent = cpu.text_length(device.address) ? 'One character waiting' : 'Ready';
     }
   }
   status.textContent = message;
   updateLines();
   load.disabled = running;
+  $('save-slot').disabled = $('load-slot').disabled = $('program-slot').disabled = running;
   step.disabled = run.disabled = !ready || running || (cpu.pc() >>> 0) >= length;
   stop.disabled = !running;
   editor.disabled = running;
@@ -157,11 +157,11 @@ function buildDevices() {
       control.type = 'text';
       control.className = 'crt-screen';
       control.autocomplete = 'off';
-      control.maxLength = 4095;
-      control.setAttribute('aria-label', `${device.name} input line`);
+      control.maxLength = 1;
+      control.setAttribute('aria-label', `${device.name} input character`);
       const send = document.createElement('button');
       send.type = 'submit';
-      send.textContent = 'Send';
+      send.textContent = 'Send character (empty = Enter)';
       display = document.createElement('div');
       display.className = 'device-notice';
       notice = document.createElement('div');
@@ -169,13 +169,13 @@ function buildDevices() {
       notice.setAttribute('role', 'status');
       form.addEventListener('submit', event => {
         event.preventDefault();
-        const line = control.value;
-        if (!/^[\x20-\x7e]*$/.test(line)) { notice.textContent = 'Printable ASCII only.'; return; }
+        const char = control.value;
+        if (char && !/^[\x20-\x7e]$/.test(char)) { notice.textContent = 'One printable ASCII character only.'; return; }
         cpu.text_stage_clear();
-        for (const char of line) if (!cpu.text_stage_push(char.charCodeAt(0))) { notice.textContent = 'Line too long.'; return; }
-        if (!cpu.text_submit(device.address)) { notice.textContent = 'Queue full. Line not sent.'; return; }
+        cpu.text_stage_push(char ? char.charCodeAt(0) : 10);
+        const accepted = cpu.text_submit(device.address);
         control.value = '';
-        notice.textContent = '';
+        notice.textContent = accepted ? '' : 'Character dropped: input occupied.';
         render(status.textContent);
       });
       form.append(control, send);
@@ -198,7 +198,10 @@ function loadProgram() {
       if (!cpu.append(word)) throw new Error('Could not load program into memory.');
     }
     for (const device of assembled.devices) {
-      if (!cpu.device_add(device.address, {lamp: 1, switch: 2, textout: 3, textin: 4}[device.kind])) throw new Error('Could not map I/O device.');
+      for (let i = 0; i < (device.width || 1); i++) {
+        if (!cpu.device_add(device.address + i, {lamp: 1, switch: 2, textout: 3, textin: 4}[device.kind])) throw new Error('Could not map I/O device.');
+      }
+      if (device.handler !== undefined && !cpu.device_handler(device.address, device.handler)) throw new Error('Could not configure interrupt handler.');
     }
     devices = assembled.devices;
     buildDevices();
@@ -221,14 +224,63 @@ function executeOne() {
   if (result === 3) { ready = false; return 'Memory access fault (out of range or invalid device access).'; }
   if (result === 4) { running = false; return 'Arithmetic overflow or underflow. S bit 1 set; step or run to resume.'; }
   if (result === 10) { ready = false; return 'Division by zero. CPU state unchanged.'; }
+  if (result === 11) { ready = false; return 'IRET outside an interrupt handler.'; }
   const stackErrors = { 5: 'Stack is not enabled.', 6: 'Stack overflow.', 7: 'Stack underflow.', 8: 'Invalid stack pointer.', 9: 'Invalid return address.' };
   if (stackErrors[result]) { ready = false; return stackErrors[result]; }
   if (result === 0 || (cpu.pc() >>> 0) >= length) return 'Program finished.';
   return 'Stepped one instruction.';
 }
 
+let storage;
+try {
+  storage = programStorage(window.localStorage);
+  const draft = storage.draft();
+  if (draft !== null) editor.value = draft;
+} catch (_) { $('storage-status').textContent = 'Browser storage is unavailable.'; }
+$('save-slot').addEventListener('click', () => {
+  try {
+    if (!storage) throw new Error();
+    const slot = Number($('program-slot').value);
+    const old = storage.read(slot);
+    if (old !== null && old !== editor.value && !confirm(`Overwrite program slot ${slot}?`)) return;
+    storage.save(slot, editor.value);
+    $('storage-status').textContent = `Saved to slot ${slot}.`;
+  } catch (_) { $('storage-status').textContent = 'Could not save to browser storage.'; }
+});
+$('load-slot').addEventListener('click', () => {
+  try {
+    if (!storage) throw new Error();
+    const slot = Number($('program-slot').value), text = storage.read(slot);
+    if (text === null) { $('storage-status').textContent = `Slot ${slot} is empty.`; return; }
+    if (text !== editor.value && !confirm(`Replace the working program with slot ${slot}?`)) return;
+    editor.value = text;
+    editor.dispatchEvent(new Event('input'));
+    $('storage-status').textContent = `Opened slot ${slot}. Load / reset to execute.`;
+  } catch (_) { $('storage-status').textContent = 'Could not read browser storage.'; }
+});
+const tabs = [...document.querySelectorAll('[role="tab"]')];
+function selectTab(tab) {
+  for (const item of tabs) {
+    const selected = item === tab;
+    item.setAttribute('aria-selected', String(selected));
+    item.tabIndex = selected ? 0 : -1;
+    $(item.getAttribute('aria-controls')).hidden = !selected;
+  }
+}
+for (const tab of tabs) {
+  tab.addEventListener('click', () => selectTab(tab));
+  tab.addEventListener('keydown', event => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const index = tabs.indexOf(tab);
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+    selectTab(tabs[next]); tabs[next].focus();
+  });
+}
+
 load.addEventListener('click', loadProgram);
 editor.addEventListener('input', () => {
+  try { storage?.saveDraft(editor.value); $('storage-status').textContent = ''; } catch (_) { $('storage-status').textContent = 'Could not save draft in browser storage.'; }
   ready = false;
   loaded = false;
   lineAddresses = [];

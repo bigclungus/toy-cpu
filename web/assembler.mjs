@@ -1,5 +1,5 @@
 // Preprocess source into positioned statements, resolve aliases, then encode words.
-const ops = { NOP: 1, MOVI: 2, MOV: 3, ADD: 4, SUB: 5, LOAD: 6, STORE: 7, CMP: 8, JMP: 9, JE: 10, JNE: 11, AND: 12, OR: 13, XOR: 14, JO: 15, PUSH: 18, POP: 19, CALL: 20, RET: 21, MUL: 22, DIV: 23, SHL: 24, SHR: 25, ROL: 26, ROR: 27 };
+const ops = { NOP: 1, MOVI: 2, MOV: 3, ADD: 4, SUB: 5, LOAD: 6, STORE: 7, CMP: 8, JMP: 9, JE: 10, JNE: 11, AND: 12, OR: 13, XOR: 14, JO: 15, PUSH: 18, POP: 19, CALL: 20, RET: 21, MUL: 22, DIV: 23, SHL: 24, SHR: 25, ROL: 26, ROR: 27, ENABLEINT: 28, DISABLEINT: 29, IRET: 30 };
 const registers = { A: 0, B: 1, C: 2, S: 3, PC: 4, SP: 5 };
 const identifier = /^[a-z_][a-z0-9_]*$/i;
 
@@ -86,10 +86,11 @@ export function assemble(source, encode, addresses = []) {
       const args = argumentsOf(directive[3] || '');
       if (['io:lamp', 'io:switch', 'io:textout', 'io:textin'].includes(type)) {
         if (started) throw new Error('I/O declarations must appear before code, labels and assembler directives');
-        if (args.length !== 2) throw new Error('I/O declaration expects name, address');
+        const kind = type.slice(3);
+        if (kind === 'textout' ? args.length !== 3 : kind === 'lamp' ? args.length !== 2 : ![2, 3].includes(args.length)) throw new Error('invalid I/O declaration arguments');
         if (!identifier.test(args[0])) throw new Error('invalid device name');
         if (!identifier.test(args[1])) numeric(args[1], 32767);
-        const device = { kind: type.slice(3), name: args[0], reference: args[1], index };
+        const device = { kind, name: args[0], reference: args[1], widthRef: kind === 'textout' ? args[2] : null, handlerRef: kind !== 'textout' ? args[2] : null, index };
         define(device.name, device, index);
         devices.push(device);
         return;
@@ -144,10 +145,21 @@ export function assemble(source, encode, addresses = []) {
   const mapped = new Set();
   for (const device of devices) atLine(device.index, () => {
     device.address = resolve(device.name, 32767);
-    if (stackEnabled && device.address >= 31744) throw new Error(`device address ${device.address} overlaps the stack`);
-    if (mapped.has(device.address)) throw new Error(`duplicate device address ${device.address}`);
-    if (occupied.has(device.address)) throw new Error(`device address ${device.address} overlaps code or data on line ${occupied.get(device.address) + 1}`);
-    mapped.add(device.address);
+    device.width = device.widthRef ? numeric(device.widthRef, 32768) : 1;
+    if (!device.width || device.address + device.width > 32768) throw new Error('device range outside memory');
+    if (device.handlerRef) {
+      if (!stackEnabled) throw new Error('interrupt handlers require @asm:stack');
+      device.handler = resolve(device.handlerRef, 32767);
+    }
+    for (let address = device.address; address < device.address + device.width; address++) {
+      if (stackEnabled && address >= 31744) throw new Error(`device address ${address} overlaps the stack`);
+      if (mapped.has(address)) throw new Error(`duplicate device address ${address}`);
+      if (occupied.has(address)) throw new Error(`device address ${address} overlaps code or data on line ${occupied.get(address) + 1}`);
+      mapped.add(address);
+    }
+  });
+  for (const device of devices) atLine(device.index, () => {
+    if (device.handler !== undefined && (device.handler >= cursor || mapped.has(device.handler))) throw new Error('interrupt handler must be in loaded memory and not on a device');
   });
   const value = (text, max) => {
     if (typeof text === 'number') return text;
@@ -169,7 +181,7 @@ export function assemble(source, encode, addresses = []) {
     }
     const { op, args } = stmt;
     let dst = 0, operand = 0;
-    if (op === 'NOP' || op === 'RET') {
+    if (['NOP', 'RET', 'ENABLEINT', 'DISABLEINT', 'IRET'].includes(op)) {
       if (args.length !== 0) throw new Error(`${op} takes no operands`);
     } else if (op === 'PUSH' || op === 'POP') {
       if (args.length !== 1) throw new Error(`${op} expects one register`);
@@ -186,5 +198,5 @@ export function assemble(source, encode, addresses = []) {
     if (!word) throw new Error(`invalid operands for ${op}`);
     words.push(word);
   });
-  return { words, devices: devices.map(({kind, name, address}) => ({kind, name, address})), stackEnabled };
+  return { words, devices: devices.map(({kind, name, address, width, handler}) => ({kind, name, address, ...(kind === 'textout' ? {width} : {}), ...(handler !== undefined ? {handler} : {})})), stackEnabled };
 }

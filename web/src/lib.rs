@@ -6,7 +6,7 @@ use toy_cpu::{Device, Add, And, Or, Xor, Compare, Cpu, Divide, EncodedInstructio
 struct Session {
     cpu: Cpu,
     length: usize,
-    input_staging: Vec<u8>,
+    input_staging: Option<u8>,
 }
 
 impl Session {
@@ -20,20 +20,33 @@ impl Session {
     // 0 = finished, 1 = executed, 2 = invalid encoding, 3 = memory error, 4 = arithmetic fault.
     fn step(&mut self) -> u32 {
         if self.cpu.pc as usize >= self.length { return 0; }
+        match self.cpu.service_interrupt() {
+            Ok(true) => return 1,
+            Ok(false) => {},
+            Err(error) => return error_code(error),
+        }
         let mut candidate = self.cpu.clone();
         let Ok(word) = candidate.memory.read_consuming(candidate.pc) else { return 3; };
         let Ok(instruction) = EncodedInstruction::decode(word) else { return 2; };
         match instruction.execute(&candidate) {
             Ok(next) => { self.cpu = next; 1 }
             Err(InstructionExecutionError::ArithmeticOverflow(mut state)) => { state.memory = self.cpu.memory.clone(); self.cpu = *state; 4 }
-            Err(InstructionExecutionError::MemoryAccess(_)) => 3,
-            Err(InstructionExecutionError::StackDisabled) => 5,
-            Err(InstructionExecutionError::StackOverflow) => 6,
-            Err(InstructionExecutionError::StackUnderflow) => 7,
-            Err(InstructionExecutionError::InvalidStackPointer(_)) => 8,
-            Err(InstructionExecutionError::InvalidReturnAddress(_)) => 9,
-            Err(InstructionExecutionError::DivisionByZero) => 10,
+            Err(error) => error_code(error),
         }
+    }
+}
+
+fn error_code(error: InstructionExecutionError) -> u32 {
+    match error {
+        InstructionExecutionError::MemoryAccess(_) => 3,
+        InstructionExecutionError::StackDisabled => 5,
+        InstructionExecutionError::StackOverflow => 6,
+        InstructionExecutionError::StackUnderflow => 7,
+        InstructionExecutionError::InvalidStackPointer(_) => 8,
+        InstructionExecutionError::InvalidReturnAddress(_) => 9,
+        InstructionExecutionError::DivisionByZero => 10,
+        InstructionExecutionError::NotInInterrupt => 11,
+        InstructionExecutionError::ArithmeticOverflow(_) => 4,
     }
 }
 
@@ -71,6 +84,9 @@ fn encode_instruction(op: u32, dst: u32, operand: u32) -> Word {
         19 if operand == 0 => match register(dst) { Some(reg) => EncodedInstruction::Pop(Pop { reg }), None => return 0 },
         20 if dst == 0 => EncodedInstruction::Call(Call { target: operand }),
         21 if dst == 0 && operand == 0 => EncodedInstruction::Ret,
+        28 if dst == 0 && operand == 0 => EncodedInstruction::EnableInterrupts,
+        29 if dst == 0 && operand == 0 => EncodedInstruction::DisableInterrupts,
+        30 if dst == 0 && operand == 0 => EncodedInstruction::InterruptReturn,
         9..=11 | 15 if dst == 0 => EncodedInstruction::Jump(Jump { target: operand, condition: match op { 9 => JumpCondition::Always, 10 => JumpCondition::Equal, 11 => JumpCondition::NotEqual, 15 => JumpCondition::Overflow, _ => unreachable!() } }),
         _ => return 0,
     };
@@ -117,6 +133,10 @@ pub extern "C" fn device_add(address: Word, kind: u32) -> u32 {
     SESSION.with(|s| u32::from(s.borrow_mut().cpu.memory.map_device(address, device)))
 }
 #[unsafe(no_mangle)]
+pub extern "C" fn device_handler(address: Word, handler: Word) -> u32 {
+    SESSION.with(|s| u32::from(s.borrow_mut().cpu.memory.set_interrupt_handler(address, handler)))
+}
+#[unsafe(no_mangle)]
 pub extern "C" fn device_set_switch(address: Word, value: u32) -> u32 {
     SESSION.with(|s| u32::from(s.borrow_mut().cpu.memory.set_switch(address, value != 0)))
 }
@@ -129,15 +149,15 @@ pub extern "C" fn device_state(address: Word) -> u32 {
     })
 }
 
-// Staging is separate from CPU state; submitting validates and commits the entire line.
+// Stage exactly one character for the device submission.
 #[unsafe(no_mangle)]
-pub extern "C" fn text_stage_clear() { SESSION.with(|s| s.borrow_mut().input_staging.clear()); }
+pub extern "C" fn text_stage_clear() { SESSION.with(|s| s.borrow_mut().input_staging = None); }
 #[unsafe(no_mangle)]
 pub extern "C" fn text_stage_push(byte: u32) -> u32 {
     SESSION.with(|s| {
         let mut s = s.borrow_mut();
-        if !(32..=126).contains(&byte) || s.input_staging.len() >= toy_cpu::TEXT_CAPACITY - 1 { return 0; }
-        s.input_staging.push(byte as u8);
+        if !(byte == 10 || (32..=126).contains(&byte)) || s.input_staging.is_some() { return 0; }
+        s.input_staging = Some(byte as u8);
         1
     })
 }
@@ -145,21 +165,17 @@ pub extern "C" fn text_stage_push(byte: u32) -> u32 {
 pub extern "C" fn text_submit(address: Word) -> u32 {
     SESSION.with(|s| {
         let mut s = s.borrow_mut();
-        let line = std::mem::take(&mut s.input_staging);
-        u32::from(s.cpu.memory.submit_text(address, &line))
+        let character = s.input_staging.take();
+        u32::from(character.is_some_and(|c| s.cpu.memory.submit_text(address, &[c])))
     })
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn text_length(address: Word) -> u32 {
-    SESSION.with(|s| s.borrow().cpu.memory.text_bytes(address).map_or(0, |b| b.len() as u32))
+    SESSION.with(|s| u32::from(s.borrow().cpu.memory.text_cell(address).is_some()))
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn text_byte(address: Word, index: u32) -> u32 {
-    SESSION.with(|s| s.borrow().cpu.memory.text_bytes(address).and_then(|b| b.get(index as usize)).copied().unwrap_or(0) as u32)
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn text_truncated(address: Word) -> u32 {
-    SESSION.with(|s| u32::from(s.borrow().cpu.memory.text_truncated(address)))
+    SESSION.with(|s| if index == 0 { s.borrow().cpu.memory.text_cell(address).unwrap_or(0) as u32 } else { 0 })
 }
 
 #[cfg(test)]

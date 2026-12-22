@@ -3,6 +3,15 @@
 body { margin: 0; }
 main { max-width: 90rem; margin: auto; padding: 1rem; }
 h1, h2, h3 { line-height: 1.2; }
+.page-header { display: flex; flex-wrap: wrap; align-items: baseline; gap: .75rem; margin: 0 0 .65rem; }
+.page-header h1 { font-size: 1.2rem; margin: 0; }
+.page-header a { font-size: .8rem; }
+.reference-tabs { display: flex; flex-wrap: wrap; gap: .25rem; margin: .5rem 0; }
+.reference-tabs button { padding: .3rem .55rem; font-size: .8rem; }
+.reference-tabs [aria-selected="true"] { font-weight: bold; outline: 2px solid #9bb8dc; }
+[hidden] { display: none !important; }
+.storage-controls { align-items: center; }
+#storage-status:empty { display: none; }
 .layout { display: grid; grid-template-columns: minmax(18rem, 1fr) minmax(18rem, 0.8fr); gap: 1.5rem; align-items: start; }
 .layout > * { min-width: 0; }
 .layout aside { position: sticky; top: 1rem; max-height: calc(100vh - 2rem); overflow-y: auto; padding: 0 1rem 1rem; background: #1f2937; border: 1px solid #64748b; border-radius: 0.35rem; }
@@ -23,7 +32,7 @@ textarea { display: block; width: 100%; min-height: 18rem; resize: vertical; pad
 .toggle-housing input:checked + .toggle-lever { top: 16%; transform: rotate(15deg); }
 .device-textout, .device-textin { flex: 1 1 20rem; min-width: min(100%, 16rem); }
 .crt-screen { color: #a0ff9b; background: radial-gradient(ellipse at center, #133e26, #06180f 75%); border: .55rem ridge #242b27; border-radius: 1.2rem / .8rem; box-shadow: inset 0 0 1.2rem #000, 0 1px 2px #9994; font: 1rem/1.4 monospace; text-shadow: 0 0 .35rem #6aff79; }
-.crt-output { height: 9rem; margin: 0; padding: .8rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.crt-output { height: 9rem; margin: 0; padding: .8rem; overflow: auto; white-space: pre; }
 .crt-input { display: flex; gap: .5rem; align-items: center; }
 .crt-input input { width: 100%; min-width: 0; padding: .55rem; }
 .crt-input button { background: #b7b7a6; color: #202521; border: 3px outset #d5d5c5; border-radius: .2rem; font: bold .8rem monospace; text-transform: uppercase; }
