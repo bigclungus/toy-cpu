@@ -69,6 +69,7 @@ function disassemble(word: number) {
   if (!cpu.valid_instruction(word)) return 'Invalid instruction';
   const opcode = word & 0xff;
   if (opcode === 1) return 'NOP';
+  if (opcode === 31) return 'HALT';
   if (opcode === 15) return `JO ${word >>> 8}`;
   if (opcode >= 9 && opcode <= 11) return `${['JMP', 'JE', 'JNE'][opcode - 9]} ${word >>> 8}`;
   if (opcode === 21) return 'RET';
@@ -240,6 +241,7 @@ function loadProgram() {
 
 function executeOne() {
   const result = cpu.step();
+  if (result === 12) { ready = false; return 'Program halted. Load / reset to run again.'; }
   if (result === 2) { ready = false; return 'Invalid instruction in memory.'; }
   if (result === 3) { ready = false; return 'Memory access fault (out of range or invalid device access).'; }
   if (result === 4) { running = false; return 'Arithmetic overflow or underflow. S bit 1 set; step or run to resume.'; }

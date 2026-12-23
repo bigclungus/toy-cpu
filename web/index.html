@@ -71,6 +71,7 @@ STORE A, C    ; 11: memory[100] = 15</textarea>
             <thead><tr><th scope="col">Mnemonic</th><th scope="col">Syntax</th><th scope="col">Effect</th></tr></thead>
             <tbody>
               <tr><th scope="row"><code>NOP</code></th><td><code>NOP</code></td><td>Advance PC without changing registers or memory.</td></tr>
+              <tr><th scope="row"><code>HALT</code></th><td><code>HALT</code></td><td>Stop until reset; PC stays on HALT, and interrupts cannot wake the CPU.</td></tr>
               <tr><th scope="row"><code>MOVI</code></th><td><code>MOVI reg, imm22</code></td><td>Set the register to the immediate.</td></tr>
               <tr><th scope="row"><code>MOV</code></th><td><code>MOV reg, reg</code></td><td>Copy the second register to the first.</td></tr>
               <tr><th scope="row"><code>ADD</code></th><td><code>ADD reg, reg</code></td><td>Checked unsigned addition into the first register; fault on overflow.</td></tr>
@@ -132,7 +133,7 @@ STORE A, C    ; 11: memory[100] = 15</textarea>
               <tr><th scope="row">Program slots</th><td>The working draft is saved in browser local storage; four numbered slots can be explicitly saved and opened. Storage is local to this browser and can be cleared.</td></tr>
               <tr><th scope="row">SP / stack</th><td>SP starts at 32768 with a stack, otherwise 0. Stack operations require the directive and validate SP between 31744 and 32768: push at 31744 overflows, pop at 32768 underflows. Faults leave state unchanged. They preserve flags except POP S. Ordinary memory operations can overwrite stack words. Devices, explicit code and data cannot occupy the reserved range.</td></tr>
               <tr><th scope="row">Memory / PC</th><td>32,768 32-bit word addresses shared by program and data; stores can overwrite code. Ordinary instructions write their result then advance PC by one, including when writing PC. Jumps, CALL and RET set PC directly. Invalid memory access or instruction encoding stops without advancing PC. Zero is not a valid instruction.</td></tr>
-              <tr><th scope="row">Load / Step / Run</th><td>Load resets the CPU and loads the program; editing requires loading again. Step executes one instruction. Run stops on an error or when PC reaches or passes the end of the loaded program. There is no halt instruction.</td></tr>
+              <tr><th scope="row">Load / Step / Run</th><td>Load resets the CPU and loads the program; editing requires loading again. Step executes one instruction. Run stops on HALT, an error or when PC reaches or passes the end of the loaded program. HALT requires Load / reset before running again.</td></tr>
               <tr><th scope="row">Arithmetic fault / S bit 1</th><td>ADD or MUL overflow or SUB underflow stops execution, sets S bit 1, leaves the destination otherwise unchanged, and advances PC. If S is the destination, its flag bit still changes. Step or Run resumes at the next instruction. Successful ADD, SUB, MUL and DIV clear bit 1, including when S is the destination. Division by zero stops without changing state, including PC and flags. Other instructions, including shifts and rotates, preserve bit 1 unless they write S.</td></tr>
             </tbody>
           </table>
@@ -140,6 +141,6 @@ STORE A, C    ; 11: memory[100] = 15</textarea>
       </aside>
     </div>
   </main>
-  <script type="module" src="app.js?v=20261222-ts"></script>
+  <script type="module" src="app.js?v=20261223-halt"></script>
 </body>
 </html>

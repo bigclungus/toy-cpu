@@ -17,8 +17,9 @@ impl Session {
         true
     }
 
-    // 0 = finished, 1 = executed, 2 = invalid encoding, 3 = memory error, 4 = arithmetic fault.
+    // 0 = finished, 1 = executed, 2 = invalid encoding, 3 = memory error, 4 = arithmetic fault, 12 = halted.
     fn step(&mut self) -> u32 {
+        if self.cpu.halted { return 12; }
         if self.cpu.pc as usize >= self.length { return 0; }
         match self.cpu.service_interrupt() {
             Ok(true) => return 1,
@@ -29,7 +30,7 @@ impl Session {
         let Ok(word) = candidate.memory.read_consuming(candidate.pc) else { return 3; };
         let Ok(instruction) = EncodedInstruction::decode(word) else { return 2; };
         match instruction.execute(&candidate) {
-            Ok(next) => { self.cpu = next; 1 }
+            Ok(next) => { self.cpu = next; if self.cpu.halted { 12 } else { 1 } }
             Err(InstructionExecutionError::ArithmeticOverflow(mut state)) => { state.memory = self.cpu.memory.clone(); self.cpu = *state; 4 }
             Err(error) => error_code(error),
         }
@@ -87,6 +88,7 @@ fn encode_instruction(op: u32, dst: u32, operand: u32) -> Word {
         28 if dst == 0 && operand == 0 => EncodedInstruction::EnableInterrupts,
         29 if dst == 0 && operand == 0 => EncodedInstruction::DisableInterrupts,
         30 if dst == 0 && operand == 0 => EncodedInstruction::InterruptReturn,
+        31 if dst == 0 && operand == 0 => EncodedInstruction::Halt,
         9..=11 | 15 if dst == 0 => EncodedInstruction::Jump(Jump { target: operand, condition: match op { 9 => JumpCondition::Always, 10 => JumpCondition::Equal, 11 => JumpCondition::NotEqual, 15 => JumpCondition::Overflow, _ => unreachable!() } }),
         _ => return 0,
     };

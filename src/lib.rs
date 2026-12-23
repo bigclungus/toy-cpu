@@ -144,6 +144,8 @@ pub struct Cpu {
     pub sp: Word,
     pub memory: Memory,
     pub in_interrupt: bool,
+    /// HALT stops execution until the CPU is reset or replaced.
+    pub halted: bool,
 }
 
 impl Cpu {
@@ -159,7 +161,7 @@ impl Cpu {
 
     /// Enter one pending interrupt atomically, before fetching the next instruction.
     pub fn service_interrupt(&mut self) -> Result<bool, InstructionExecutionError> {
-        if self.in_interrupt || self.s & INTERRUPT_FLAG == 0 { return Ok(false); }
+        if self.halted || self.in_interrupt || self.s & INTERRUPT_FLAG == 0 { return Ok(false); }
         let Some((address, handler)) = self.memory.pending_interrupt() else { return Ok(false); };
         if !self.stack_enabled() { return Err(InstructionExecutionError::StackDisabled); }
         if !(STACK_BOTTOM..=STACK_TOP).contains(&self.sp) { return Err(InstructionExecutionError::InvalidStackPointer(self.sp)); }

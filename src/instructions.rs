@@ -280,6 +280,7 @@ impl Instruction for Ret {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EncodedInstruction {
     Nop,
+    Halt,
     MoveImmediate(MoveImmediate),
     Move(Move),
     Add(Add),
@@ -324,6 +325,7 @@ impl EncodedInstruction {
         };
         Ok(match self {
             Self::Nop => 1,
+            Self::Halt => 31,
             Self::MoveImmediate(i) => {
                 if i.value > 0x3f_ffff {
                     return Err(EncodeError::ImmediateTooLarge);
@@ -380,6 +382,7 @@ impl EncodedInstruction {
                 Err(DecodeError::ReservedBits)
             };
         }
+        if opcode == 31 { return if word == 31 { Ok(Self::Halt) } else { Err(DecodeError::ReservedBits) }; }
         if (28..=30).contains(&opcode) {
             if word != opcode { return Err(DecodeError::ReservedBits); }
             return Ok(match opcode { 28 => Self::EnableInterrupts, 29 => Self::DisableInterrupts, _ => Self::InterruptReturn });
@@ -442,8 +445,14 @@ impl EncodedInstruction {
 }
 impl Instruction for EncodedInstruction {
     fn execute(&self, cpu: &Cpu) -> Result<Cpu, InstructionExecutionError> {
+        if cpu.halted { return Ok(cpu.clone()); }
         match self {
             Self::Nop => Nop.execute(cpu),
+            Self::Halt => {
+                let mut next = cpu.clone();
+                next.halted = true;
+                Ok(next)
+            }
             Self::MoveImmediate(i) => i.execute(cpu),
             Self::Move(i) => i.execute(cpu),
             Self::Add(i) => i.execute(cpu),
@@ -498,6 +507,7 @@ mod tests {
         use Register::*;
         let instructions = [
             EncodedInstruction::Nop,
+            EncodedInstruction::Halt,
             EncodedInstruction::MoveImmediate(MoveImmediate {
                 dst: C,
                 value: 0x3f_ffff,
@@ -531,6 +541,7 @@ mod tests {
             EncodedInstruction::decode(0x101),
             Err(DecodeError::ReservedBits)
         );
+        assert_eq!(EncodedInstruction::decode(31 | (1 << 8)), Err(DecodeError::ReservedBits));
         assert_eq!(EncodedInstruction::decode(9 | (32768 << 8)), Err(DecodeError::ReservedBits));
         assert_eq!(
             EncodedInstruction::decode(3 | (1 << 14)),

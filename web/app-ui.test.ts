@@ -90,6 +90,31 @@ test('working draft and four slots persist through a page reload, with accessibl
   assert.equal(tabs[2].focused, true);
 });
 
+test('HALT is shown in the inspector and stops Step and Run until reset', async () => {
+  values.clear();
+  const { get } = await page();
+  get('program').value = 'MOVI A, 1\nHALT\nMOVI A, 99';
+  get('program').dispatchEvent(new Event('input'));
+  get('load').click();
+  get('address').value = '1';
+  get('address').dispatchEvent(new Event('input'));
+  assert.equal(get('memory').textContent, 'Memory[1] = 31 (HALT)');
+  get('step').click();
+  get('step').click();
+  assert.equal(get('status').textContent, 'Program halted. Load / reset to run again.');
+  assert.equal(get('a').textContent, '1');
+  assert.equal(get('pc').textContent, '1');
+  assert.equal(get('step').disabled, true);
+  assert.equal(get('run').disabled, true);
+  get('load').click();
+  assert.equal(get('step').disabled, false);
+  get('run').click();
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(get('status').textContent, 'Program halted. Load / reset to run again.');
+  assert.equal(get('a').textContent, '1');
+  assert.equal(get('run').disabled, true);
+});
+
 test('device controls update from the running WASM session', async () => {
   values.clear();
   const { get } = await page();

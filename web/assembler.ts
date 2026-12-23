@@ -25,7 +25,7 @@ interface Declaration {
 }
 
 // Preprocess source into positioned statements, resolve aliases, then encode words.
-const ops: Record<string, number> = { NOP: 1, MOVI: 2, MOV: 3, ADD: 4, SUB: 5, LOAD: 6, STORE: 7, CMP: 8, JMP: 9, JE: 10, JNE: 11, AND: 12, OR: 13, XOR: 14, JO: 15, PUSH: 18, POP: 19, CALL: 20, RET: 21, MUL: 22, DIV: 23, SHL: 24, SHR: 25, ROL: 26, ROR: 27, ENABLEINT: 28, DISABLEINT: 29, IRET: 30 };
+const ops: Record<string, number> = { NOP: 1, MOVI: 2, MOV: 3, ADD: 4, SUB: 5, LOAD: 6, STORE: 7, CMP: 8, JMP: 9, JE: 10, JNE: 11, AND: 12, OR: 13, XOR: 14, JO: 15, PUSH: 18, POP: 19, CALL: 20, RET: 21, MUL: 22, DIV: 23, SHL: 24, SHR: 25, ROL: 26, ROR: 27, ENABLEINT: 28, DISABLEINT: 29, IRET: 30, HALT: 31 };
 const registers: Record<string, number> = { A: 0, B: 1, C: 2, S: 3, PC: 4, SP: 5 };
 const identifier = /^[a-z_][a-z0-9_]*$/i;
 
@@ -214,7 +214,7 @@ export function assemble(source: string, encode: Cpu['encode'], addresses: LineA
     }
     const { op, args } = stmt;
     let dst = 0, operand = 0;
-    if (['NOP', 'RET', 'ENABLEINT', 'DISABLEINT', 'IRET'].includes(op)) {
+    if (['NOP', 'HALT', 'RET', 'ENABLEINT', 'DISABLEINT', 'IRET'].includes(op)) {
       if (args.length !== 0) throw new Error(`${op} takes no operands`);
     } else if (op === 'PUSH' || op === 'POP') {
       if (args.length !== 1) throw new Error(`${op} expects one register`);

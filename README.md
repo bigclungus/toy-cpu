@@ -7,6 +7,7 @@ A minimal Rust CPU with registers `S`, `A`, `B`, `C`, an instruction pointer, an
 | Mnemonic | Syntax | Effect |
 | --- | --- | --- |
 | `NOP` | `NOP` | Advance PC without changing registers or memory. |
+| `HALT` | `HALT` | Stop until reset; PC stays on HALT, and interrupts cannot wake the CPU. |
 | `MOVI` | `MOVI reg, imm22` | Set the register to the immediate. |
 | `MOV` | `MOV reg, reg` | Copy the second register to the first. |
 | `ADD` | `ADD reg, reg` | Checked unsigned addition into the first register; fault on overflow. |
@@ -64,7 +65,7 @@ A minimal Rust CPU with registers `S`, `A`, `B`, `C`, an instruction pointer, an
 | Program slots | The working draft is saved in browser local storage; four numbered slots can be explicitly saved and opened. Storage is local to this browser and can be cleared. |
 | SP / stack | SP starts at 32768 with a stack, otherwise 0. Stack operations require the directive and validate SP between 31744 and 32768: push at 31744 overflows, pop at 32768 underflows. Faults leave state unchanged. They preserve flags except POP S. Ordinary memory operations can overwrite stack words. Devices, explicit code and data cannot occupy the reserved range. |
 | Memory / PC | 32,768 32-bit word addresses shared by program and data; stores can overwrite code. Ordinary instructions write their result then advance PC by one, including when writing PC. Jumps, CALL and RET set PC directly. Invalid memory access or instruction encoding stops without advancing PC. Zero is not a valid instruction. |
-| Load / Step / Run | Load resets the CPU and loads the program; editing requires loading again. Step executes one instruction. Run stops on an error or when PC reaches or passes the end of the loaded program. There is no halt instruction. |
+| Load / Step / Run | Load resets the CPU and loads the program; editing requires loading again. Step executes one instruction. Run stops on HALT, an error or when PC reaches or passes the end of the loaded program. HALT requires Load / reset before running again. |
 | Arithmetic fault / S bit 1 | ADD or MUL overflow or SUB underflow stops execution, sets S bit 1, leaves the destination otherwise unchanged, and advances PC. If S is the destination, its flag bit still changes. Step or Run resumes at the next instruction. Successful ADD, SUB, MUL and DIV clear bit 1, including when S is the destination. Division by zero stops without changing state, including PC and flags. Other instructions, including shifts and rotates, preserve bit 1 unless they write S. |
 
 ## Building the browser app
