@@ -36,7 +36,7 @@ function numeric(text: string, max: number) {
   return n;
 }
 
-// Quotes have no escapes. Commas and semicolons inside either quote are literal.
+// Commas and semicolons inside either quote are literal. Quotes are not escapable.
 function tokenize(raw: string) {
   let quote = '', end = raw.length;
   for (let i = 0; i < raw.length; i++) {
@@ -69,9 +69,11 @@ function literal(text: string, stringAllowed: boolean) {
     const body = text.slice(1, -1);
     if (!body.length) throw new Error('empty literal');
     if (!/^[\x00-\x7f]+$/.test(body)) throw new Error('literals must be ASCII');
-    if (q === "'" && body.length !== 1) throw new Error('character literal must contain exactly one ASCII character');
+    // Only \0 and \n are escapes; preserve all other backslashes literally.
+    const decoded = body.replace(/\\[0n]/g, escape => escape === '\\0' ? '\0' : '\n');
+    if (q === "'" && decoded.length !== 1) throw new Error('character literal must contain exactly one ASCII character');
     if (q === '"' && !stringAllowed) throw new Error('string allowed only in @asm:data');
-    return Array.from(body, c => c.charCodeAt(0));
+    return Array.from(decoded, c => c.charCodeAt(0));
   }
   return null;
 }

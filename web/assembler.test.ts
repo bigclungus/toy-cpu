@@ -30,6 +30,26 @@ test('data strings and characters expand with quote-aware commas and comments', 
   for (const s of ['@asm:data ""', '@asm:data "é"', "@asm:data 'ab'", "@asm:data ''", '@asm:data "unterminated', '@asm:data 1,,2', 'movi a, "a"', '@asm:data', "@asm:data 'é'"]) assert.throws(() => parse(s), /Line 1/);
 });
 
+test('NUL and newline escapes work in data, immediates and jump targets', () => {
+  const addresses: LineAddresses = [];
+  const source = [
+    String.raw`@asm:data "a\0,\n;z", '\0', '\n', "\t", '\' ; comment`,
+    String.raw`movi a, '\0'`,
+    String.raw`movi b, '\n'`,
+    String.raw`jmp '\n'`,
+    'end: nop',
+    '@asm:data end',
+  ].join('\n');
+  assert.deepEqual(parse(source, addresses), [97, 0, 44, 10, 59, 122, 0, 10, 92, 116, 92, 2, 2 | (1 << 8) | (10 << 10), 9 | (10 << 8), 1, 14]);
+  assert.deepEqual(addresses[0], { start: 0, end: 10 });
+  assert.deepEqual(addresses[1], { start: 11, end: 11 });
+  assert.deepEqual(addresses[4], { start: 14, end: 14 });
+  for (const bad of [String.raw`@asm:data '\t'`, String.raw`@asm:data '\nX'`, String.raw`@asm:data "é\n"`, String.raw`movi a, "\n"`]) {
+    assert.throws(() => parse(bad), /Line 1/);
+  }
+  assert.equal(parse(String.raw`@asm:data "\\n"`).length, 2); // literal backslash, then newline
+});
+
 test('device definitions, forward aliases, cycles, collisions and limits', () => {
   const program = '@io:lamp Lamp_1, home\n@io:switch button, 0x7fff\nMOVI a, lAMp_1\n@asm:address 50\nhome:';
   const result = assemble(program, encode);
